@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Lock, ShieldCheck, Loader2, Eye, EyeOff, AlertTriangle, KeyRound, ArrowRight, ArrowLeft, Download, Printer, FileSpreadsheet, PlayCircle, FilePlus2, LifeBuoy, Smartphone } from 'lucide-react'
 import { passStrength, cryptoAvailable } from '../lib/crypto'
 import { SUBSPECIALTIES } from '../lib/constants'
+import * as GD from '../lib/gdrive'
+import { useEffect } from 'react'
 
 const ROLES = ['Surgeon', 'Subspecialty Admin', 'Department Admin', 'Department Head', 'Researcher']
 const cleanSite = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10)
@@ -71,7 +73,14 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
   const [prof, setProf] = useState({ name: '', email: '', role: 'Surgeon', unit: 'General Surgery', institution: 'Department of Surgery', siteCode: '', backupRemindDays: 7 })
   const [forgot, setForgot] = useState(''), [rk, setRk] = useState(''), [wipeTxt, setWipeTxt] = useState('')
   const [kitDone, setKitDone] = useState(false)
-  const [joinEnv, setJoinEnv] = useState(null)
+  const [joinEnv, setJoinEnv] = useState(null), [driveFiles, setDriveFiles] = useState(null), [gcid, setGcid] = useState(GD.DEFAULT_CLIENT_ID), [gBusy, setGBusy] = useState(false)
+  const loadDrive = async () => {
+    setGBusy(true); setErr('')
+    try { const fs = (await GD.listDeviceFiles()).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1)); if (!fs.length) throw new Error('ยังไม่มีข้อมูลใน Google Drive — เปิด “เชื่อม Google Drive” บนเครื่องเดิมก่อน (เมนู Sync)'); setDriveFiles(fs); const env = await GD.download(fs[0].id); setJoinEnv({ ...env, _via: 'Google Drive', _gfile: fs[0].id }) }
+    catch (e) { setErr(String(e.message || e)) } finally { setGBusy(false) }
+  }
+  useEffect(() => { if (phase === 'setup' && GD.peekIntent() === 'join' && GD.getToken()) { GD.takeIntent(); setStep('join'); try { setGcid(sessionStorage.getItem('surgdb-gd-cid') || GD.DEFAULT_CLIENT_ID) } catch { } loadDrive() } }, [phase])
+  const driveJoin = async () => { try { sessionStorage.setItem('surgdb-gd-cid', gcid.trim()); await GD.signIn(gcid.trim(), { intent: 'join' }); GD.takeIntent(); await loadDrive() } catch (e) { setErr(String(e.message || e)) } }
   if (!cryptoAvailable()) return <Shell><p className="text-sm text-rose-600">Browser นี้ไม่รองรับ Web Crypto — กรุณาใช้ Chrome / Edge / Safari รุ่นใหม่</p></Shell>
   if (phase === 'loading') return <Shell><div className="flex items-center gap-2 text-slate-500"><Loader2 className="animate-spin" size={18} /> กำลังโหลด…</div></Shell>
   const P = (k, v) => setProf(p => ({ ...p, [k]: v }))
@@ -125,7 +134,7 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
   const doJoin = async () => {
     if (!p1) return
     setBusy(true); setErr('')
-    try { await security.join(joinEnv, p1) } catch (e) { setErr(e.code === 'NEED_PASS' ? 'กรุณาใส่รหัสผ่าน' : e.message) } finally { setBusy(false) }
+    try { await security.join(joinEnv, p1); if (joinEnv._via === 'Google Drive') { const cid = sessionStorage.getItem('surgdb-gd-cid') || gcid; await security.patchDevice({ gdrive: { enabled: true, clientId: cid, seen: {} } }) } } catch (e) { setErr(e.code === 'NEED_PASS' ? 'กรุณาใส่รหัสผ่าน' : e.message) } finally { setBusy(false) }
   }
   // ── first run: onboarding ──
   if (phase === 'setup' && step === 'join') return (
@@ -135,6 +144,13 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
         <li>บนเครื่องเดิม: เมนู <b>Sync ระหว่างเครื่อง</b> → <b>ส่งข้อมูลไปอีกเครื่อง</b> → AirDrop / ส่งไฟล์มาเครื่องนี้</li>
         <li>เลือกไฟล์ด้านล่าง แล้วใส่<b>รหัสผ่านเดียวกับเครื่องเดิม</b> (หรือ recovery key)</li>
       </ol>
+      {GD.canUseDrive() && <div className="mb-3 rounded-xl border border-slate-200 p-3">
+        <button className="btn-primary w-full justify-center !py-2.5" disabled={gBusy || !gcid.trim()} onClick={driveJoin}>{gBusy ? <Loader2 size={16} className="animate-spin" /> : null} ดึงจาก Google Drive</button>
+        {!GD.DEFAULT_CLIENT_ID && <input className="inp mt-2 font-mono text-xs" placeholder="Google OAuth Client ID" value={gcid} onChange={e => setGcid(e.target.value)} />}
+        <p className="mt-1 text-[11px] text-slate-500">ใช้เมื่อเครื่องเดิมเปิด “Sync อัตโนมัติผ่าน Google Drive” แล้ว — login บัญชี Google เดียวกัน</p>
+        {driveFiles && <p className="mt-1 text-xs text-emerald-700">พบ {driveFiles.length} เครื่องใน Drive — ใช้ข้อมูลล่าสุดจาก “{joinEnv?.fromName}”</p>}
+      </div>}
+      <div className="mb-2 text-center text-xs text-slate-400">— หรือใช้ไฟล์ Sync —</div>
       <label className="btn-ghost w-full cursor-pointer justify-center !py-2.5"><input type="file" accept=".json,application/json" className="hidden" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const env = JSON.parse(await f.text()); if (env.format !== 'surgdb-sync') throw 0; setJoinEnv(env); setErr('') } catch { setErr('ไม่ใช่ไฟล์ Sync (.sdsync.json)') } }} />{joinEnv ? `✓ ไฟล์จาก “${joinEnv.fromName}” (${joinEnv.n} operations)` : 'เลือกไฟล์ Sync (.sdsync.json)'}</label>
       {joinEnv && <div className="mt-3"><PassInput autoFocus value={p1} onChange={setP1} placeholder="รหัสผ่านของเครื่องเดิม (หรือ recovery key)" onEnter={doJoin} /></div>}
       {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
@@ -224,7 +240,7 @@ function Shell({ children, wide }) {
   return (
     <div className="flex min-h-full items-center justify-center bg-ink-900 p-4">
       <div className={`w-full ${wide ? 'max-w-lg' : 'max-w-md'} rounded-2xl bg-white p-6 shadow-xl`}>
-        <div className="mb-5 text-xs font-medium uppercase tracking-wider text-slate-400">Surgical Database · v4.2</div>
+        <div className="mb-5 text-xs font-medium uppercase tracking-wider text-slate-400">Surgical Database · v4.3</div>
         {children}
         <p className="mt-5 flex items-center gap-1.5 border-t border-slate-100 pt-3 text-[11px] text-slate-400"><ShieldCheck size={13} /> PBKDF2-SHA256 → AES-256-GCM · ทำงานในเครื่อง ไม่มี network</p>
       </div>

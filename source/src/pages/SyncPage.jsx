@@ -2,6 +2,55 @@ import { useRef, useState } from 'react'
 import { ArrowLeftRight, Send, Download as Inbox, Loader2, CheckCircle2, Smartphone, Tablet, Monitor, Pencil, ShieldCheck, AlertTriangle, KeyRound } from 'lucide-react'
 import { useDB } from '../lib/store'
 import { Card } from '../components/ui'
+import * as Drive from '../lib/driveEngine'
+import * as GD from '../lib/gdrive'
+import { useDrive, ago as ago2 } from '../components/DriveBadge'
+import { Cloud, CloudOff, RefreshCw, Settings2, Trash2 } from 'lucide-react'
+
+function DriveCard({ security, device }) {
+  const s = useDrive(), g = device?.gdrive || {}
+  const [cid, setCid] = useState(g.clientId || GD.DEFAULT_CLIENT_ID), [adv, setAdv] = useState(!(g.clientId || GD.DEFAULT_CLIENT_ID))
+  const [busy, setBusy] = useState(false), [err, setErr] = useState('')
+  const url = 'https://chin1152537.github.io/surgdb/'
+  if (!GD.canUseDrive()) return (
+    <Card title={<span className="flex items-center gap-2"><Cloud size={16} /> Sync อัตโนมัติผ่าน Google Drive</span>}>
+      <p className="text-sm text-slate-600">ใช้ได้เมื่อเปิดแอปผ่านลิงก์เว็บ (https) — ตอนนี้เปิดจากไฟล์ในเครื่อง</p>
+      <p className="mt-1 text-sm">เปิด <a className="font-mono text-brand-700 underline" href={url}>{url}</a> แล้วใช้ “เพิ่มเครื่องนี้” ด้วยไฟล์ Sync จากหน้านี้ (ข้อ 1 ด้านล่าง)</p>
+    </Card>)
+  const connect = async () => {
+    setErr(''); setBusy(true)
+    try { await security.patchDevice({ gdrive: { ...g, clientId: cid.trim() } }); await GD.signIn(cid.trim(), { intent: 'enable' }); GD.takeIntent(); await Drive.enable(security, cid.trim()) }
+    catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
+  }
+  const on = g.enabled
+  return (
+    <Card title={<span className="flex items-center gap-2"><Cloud size={16} /> Sync อัตโนมัติผ่าน Google Drive {on && <span className="chip bg-emerald-100 text-emerald-700">เปิดอยู่</span>}</span>}
+      subtitle="แก้ไขเครื่องไหน อีกเครื่องได้ข้อมูลภายใน ~1 นาที · เก็บในโฟลเดอร์ซ่อนของแอปใน Drive ของคุณ · เข้ารหัสก่อนส่ง — Google อ่านไม่ได้">
+      {!on && <>
+        <button className="btn-primary w-full justify-center !py-3 text-base" disabled={busy || !cid.trim()} onClick={connect}>{busy ? <Loader2 className="animate-spin" size={18} /> : <Cloud size={18} />} เชื่อม Google Drive</button>
+        <p className="mt-2 text-xs text-slate-500">ทำบนทุกเครื่อง ด้วยบัญชี Google เดียวกัน · เครื่องใหม่ที่ยังไม่มีข้อมูล ให้ใช้ “เพิ่มเครื่องนี้ → ดึงจาก Google Drive” ที่หน้าแรกแทน</p>
+      </>}
+      {on && s && <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+          <span>บัญชี: <b>{g.email || '—'}</b></span>
+          <span>ส่งล่าสุด: {ago2(s.lastPush)}</span><span>รับล่าสุด: {ago2(s.lastPull)}</span>
+          <span className={s.status === 'error' ? 'text-rose-600' : s.status === 'auth' ? 'text-amber-700' : 'text-slate-500'}>{({ idle: 'พร้อม', pending: 'รอส่ง…', syncing: 'กำลังซิงก์…', auth: 'ต้องเชื่อมต่อ Google ใหม่', offline: 'ออฟไลน์', error: 'ผิดพลาด' })[s.status]}</span>
+        </div>
+        {s.error && <p className="text-xs text-rose-600">{s.error}</p>}
+        <div className="flex flex-wrap gap-2">
+          {s.status === 'auth' ? <button className="btn-primary" onClick={() => Drive.reconnect(security).catch(e => setErr(e.message))}><Cloud size={15} /> เชื่อมต่อ Google ใหม่</button>
+            : <button className="btn-ghost" disabled={s.status === 'syncing'} onClick={() => Drive.syncNow()}><RefreshCw size={15} className={s.status === 'syncing' ? 'animate-spin' : ''} /> Sync ตอนนี้</button>}
+          <button className="btn-ghost text-rose-600" onClick={async () => { const del = confirm('หยุด sync ผ่าน Google Drive บนเครื่องนี้?\n\nOK = หยุดและลบไฟล์ของเครื่องนี้ออกจาก Drive\nCancel = ยกเลิก'); if (del) await Drive.disable(security, { deleteMine: true }) }}><CloudOff size={15} /> หยุด sync</button>
+        </div>
+        {s.files?.length > 0 && <div><div className="lbl">อุปกรณ์ใน Drive</div><ul className="space-y-1 text-sm">{s.files.map(f => <li key={f.id} className="flex items-center gap-2">{f.me ? <b>{f.name} (เครื่องนี้)</b> : f.name}<span className="text-xs text-slate-500">อัปเดต {ago2(f.modified)} · {(f.size / 1024).toFixed(0)} KB</span>{!f.me && <button className="ml-auto text-slate-300 hover:text-rose-600" title="ลบไฟล์ของเครื่องที่เลิกใช้" onClick={async () => { if (confirm(`ลบไฟล์ของ “${f.name}” ออกจาก Drive? (ใช้เมื่อเลิกใช้เครื่องนั้นแล้ว — ข้อมูลในเครื่องนี้ไม่หาย)`)) { await GD.remove(f.id); Drive.syncNow() } }}><Trash2 size={13} /></button>}</li>)}</ul></div>}
+        {s.foreign?.length > 0 && <p className="rounded bg-amber-50 p-2 text-xs text-amber-800">ไฟล์จาก {s.foreign.map(f => `“${f.name}”`).join(', ')} ใช้กุญแจคนละชุดกับเครื่องนี้ (ตั้งค่าแยกกัน) — ให้ใช้ “รับข้อมูลจากอีกเครื่อง” ด้วยไฟล์ + รหัสผ่านของเครื่องนั้น 1 ครั้ง หรือเพิ่มเครื่องนั้นใหม่ด้วย “เพิ่มเครื่องนี้ → ดึงจาก Google Drive”</p>}
+      </div>}
+      {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
+      <button className="mt-3 flex items-center gap-1 text-xs text-slate-400" onClick={() => setAdv(!adv)}><Settings2 size={12} /> ตั้งค่าขั้นสูง</button>
+      {adv && <label className="mt-1 block"><span className="lbl">Google OAuth Client ID</span><input className="inp font-mono text-xs" value={cid} onChange={e => setCid(e.target.value)} onBlur={() => security.patchDevice({ gdrive: { ...(device?.gdrive || {}), clientId: cid.trim() } })} placeholder="xxxxxxxx.apps.googleusercontent.com" /><span className="mt-1 block text-[11px] text-slate-400">Redirect URI ที่ต้องลงทะเบียน: <span className="font-mono">{GD.redirectUri()}</span></span></label>}
+    </Card>
+  )
+}
 
 const icon = n => (/iphone|android/i.test(n) ? Smartphone : /ipad|tablet/i.test(n) ? Tablet : Monitor)
 const ago = t => { if (!t) return 'ยังไม่เคย'; const m = (Date.now() - new Date(t)) / 6e4; return m < 1 ? 'เมื่อสักครู่' : m < 60 ? `${Math.floor(m)} นาทีที่แล้ว` : m < 1440 ? `${Math.floor(m / 60)} ชม.ที่แล้ว` : `${Math.floor(m / 1440)} วันที่แล้ว` }
@@ -46,6 +95,8 @@ export default function SyncPage() {
     <div className="space-y-4">
       <div><h1 className="text-2xl font-bold">Sync ระหว่างเครื่อง</h1><p className="text-sm text-slate-500">รวมข้อมูลระหว่าง iPad / iPhone / คอมพิวเตอร์ของคุณ ผ่านไฟล์ที่เข้ารหัส — ไม่ผ่าน server ใดๆ</p></div>
 
+      <DriveCard security={security} device={device} />
+      <h2 className="pt-2 text-sm font-semibold text-slate-500">หรือ sync ด้วยไฟล์ (ไม่ต้องใช้ internet — AirDrop / USB)</h2>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title={<span className="flex items-center gap-2"><Send size={16} /> 1. ส่งข้อมูลจากเครื่องนี้</span>} subtitle="สร้างไฟล์ Sync (เข้ารหัส) ของข้อมูลทั้งหมดในเครื่องนี้">
           <button className="btn-primary w-full justify-center !py-3 text-base" disabled={!!busy} onClick={send}>{busy === 'send' ? <Loader2 className="animate-spin" size={18} /> : <ArrowLeftRight size={18} />} ส่งข้อมูลไปอีกเครื่อง</button>

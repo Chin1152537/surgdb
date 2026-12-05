@@ -4,6 +4,8 @@ import { isSealed, KDF_ITER, RK_ITER, newDEK, wrapDEK, unwrapDEK, seal2, openAny
 import { demoRecords } from './demo'
 import { mergeImport } from './importExcel'
 import { ensureSyncMeta, snapshot, stampChanges, mergeSync, syncPayload, gz, gunz } from './sync'
+import * as SyncMod from './sync'
+export const localChange = new EventTarget()
 import { randomBytes, b64, unb64 } from './crypto'
 
 // one-time data migrations for databases created by earlier versions
@@ -185,7 +187,7 @@ export function useDBProvider() {
   const commit = useCallback((fn) => {
     setDb(prev => {
       const next = fn(structuredClone(prev))
-      if (next && next !== prev) snapRef.current = stampChanges(next, snapRef.current || snapshot(prev), devRef.current.id)
+      if (next && next !== prev) { snapRef.current = stampChanges(next, snapRef.current || snapshot(prev), devRef.current.id); if (SyncMod.lastStampCount > 0) setTimeout(() => localChange.dispatchEvent(new Event('change')), 0) }
       setSaveState('saving')
       pendingRef.current = next
       clearTimeout(timer.current)
@@ -298,20 +300,24 @@ export function useDBProvider() {
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, dek, unb64(env.ct))
       return { payload: await gunz(new Uint8Array(pt)), dek, same }
     },
-    async importSync(env, pass) {
+    async importSync(env, pass, opts = {}) {
       if (env.from === devRef.current.id) throw new Error('ไฟล์นี้สร้างจากเครื่องนี้เอง — ต้องเปิดในอีกเครื่อง')
       await flush()
       const { payload, same } = await this.readSync(env, pass)
       const d = structuredClone(dbRef.current)
       const rep = mergeSync(d, payload.data, devRef.current.id)
+      const prevSeen = d.sync.devices?.[env.from]
       ;(d.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
       let passChanged = false
       if (same && env.keys?.u && (!keysRef.current.u || env.keys.u > keysRef.current.u)) { keysRef.current = env.keys; passChanged = true; d.settings.recoveryKitAt = payload.data.settings?.recoveryKitAt || d.settings.recoveryKitAt }
+      const tot = o => Object.values(o).reduce((a, b) => a + b, 0)
+      const changed = tot(rep.added) + tot(rep.updated) + tot(rep.deleted) + rep.renumbered + rep.deduped > 0 || passChanged
+      if (!changed && opts.quiet) { if (!prevSeen || prevSeen.lastSeen !== env.created) { loaded(d); await persist(d) } return { ...rep, changed, passChanged, from: env.fromName } }
       const f = o => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') || '0'
-      d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary: `Sync from “${env.fromName}” (${env.created.slice(0, 16)}): added ${f(rep.added)}; updated ${f(rep.updated)}; deleted ${f(rep.deleted)}; renumbered ${rep.renumbered}; merged duplicates ${rep.deduped}${passChanged ? '; passphrase/recovery key updated from that device' : ''}` })
-      await persist(d); loaded(d)
+      if (changed || !opts.quiet) d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary: `${opts.via || 'Sync file'} from “${env.fromName}” (${env.created.slice(0, 16)}): added ${f(rep.added)}; updated ${f(rep.updated)}; deleted ${f(rep.deleted)}; renumbered ${rep.renumbered}; merged duplicates ${rep.deduped}${passChanged ? '; passphrase/recovery key updated from that device' : ''}` })
+      loaded(d); await persist(d)
       const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
-      return { ...rep, passChanged, from: env.fromName }
+      return { ...rep, changed, passChanged, from: env.fromName }
     },
     // new device: adopt the other device's data key + data
     async join(env, pass) {
@@ -319,10 +325,12 @@ export function useDBProvider() {
       dekRef.current = dek; keysRef.current = env.keys
       const data = hydrate(payload.data)
       ;(data.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
-      audit(data, `This device (${devRef.current.name}) joined via sync file from “${env.fromName}”`)
+      audit(data, `This device (${devRef.current.name}) joined via ${env._via || 'sync file'} from “${env.fromName}”`)
       await persist(data); await wipePlaintext(); loaded(data); setPhase('open')
       const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
     },
+    async patchDevice(patch) { const nd = { ...devRef.current, ...patch }; devRef.current = nd; setDevice(nd); await idbPut('device', nd); return nd },
+    getDevice() { return devRef.current },
     async renameDevice(name) { const nd = { ...devRef.current, name: name.trim().slice(0, 40) || devRef.current.name }; devRef.current = nd; setDevice(nd); await idbPut('device', nd) },
   }), [persist, flush, commit])
 

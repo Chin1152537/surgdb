@@ -14,6 +14,9 @@ import ExportPage from './pages/ExportPage'
 import Settings from './pages/Settings'
 import LockScreen from './components/LockScreen'
 import SyncPage from './pages/SyncPage'
+import * as Drive from './lib/driveEngine'
+import { getToken, silentRedirect, canUseDrive, peekIntent, takeIntent } from './lib/gdrive'
+import DriveBadge from './components/DriveBadge'
 
 const NAV = [
   ['dashboard', 'Dashboard', LayoutDashboard],
@@ -45,6 +48,17 @@ export default function App() {
   const go = r => { location.hash = r }
   const logout = () => { if (confirm('ออกจากระบบ? ข้อมูลถูกบันทึก (เข้ารหัส) แล้ว — เข้าใช้ใหม่ด้วยรหัสผ่าน')) { location.hash = 'dashboard'; security.lock('logout') } }
   const derived = useMemo(() => (db ? buildDerived(db) : []), [db])
+  const { device } = store
+  // Google Drive auto-sync: run while unlocked; renew the token silently when the app is opened
+  useEffect(() => {
+    if (phase !== 'open') return
+    if (peekIntent() === 'enable' && getToken()) { takeIntent(); Drive.enable(security).then(() => { location.hash = 'sync' }) } // returned from Google redirect (iPhone/iPad)
+    Drive.start(security); return () => Drive.stop()
+  }, [phase, !!device?.gdrive?.enabled])
+  useEffect(() => {
+    const g = device?.gdrive
+    if (phase === 'locked' && g?.enabled && canUseDrive() && navigator.onLine && !getToken() && !sessionStorage.getItem('surgdb-gd-silent')) { sessionStorage.setItem('surgdb-gd-silent', '1'); silentRedirect(Drive.clientId(), g.email) }
+  }, [phase, device])
 
   if (phase !== 'open' || !db) return <LockScreen phase={phase} security={security} legacyInfo={legacyInfo} kit={kit} db={db} lockReason={lockReason} />
 
@@ -92,6 +106,7 @@ export default function App() {
           <div className="space-y-2 border-t border-ink-700 px-5 py-4 text-xs">
             <div className="text-slate-400">ผู้ใช้: <span className="text-slate-200">{me?.name}</span></div>
             <div className="text-slate-400">Role: <span className="text-slate-200">{role}</span></div>
+            <DriveBadge onClick={() => go('sync')} />
             <button onClick={logout} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-ink-700 px-2 py-1.5 text-slate-200 hover:border-rose-400 hover:bg-rose-500/10 hover:text-rose-200"><LogOut size={13} /> ออกจากระบบ (Log out)</button>
             <div className="text-[11px] text-slate-500">ล็อกอัตโนมัติเมื่อไม่ใช้งาน {db.settings.autoLockMin ? `${db.settings.autoLockMin} นาที` : '— ปิด'}</div>
             <div className="flex items-center gap-1 text-slate-400">{saveState === 'saved' ? <><CheckCircle2 size={13} className="text-brand-500" /> บันทึกแล้ว (เข้ารหัส)</> : <><Loader2 size={13} className="animate-spin" /> กำลังบันทึก…</>}</div>

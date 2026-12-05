@@ -32,3 +32,32 @@
 
 ## E. อัปเดตเวอร์ชันใหม่
 อัปโหลดไฟล์ชุดใหม่ทับใน repo เดิม (Add file → Upload files → Commit) → เปิดแอปตอนออนไลน์ 1 ครั้ง จะได้เวอร์ชันใหม่ ข้อมูลไม่หาย
+
+## F. Sync อัตโนมัติผ่าน Google Drive (v4.3)
+
+### F1. สร้าง Google OAuth Client ID (ครั้งเดียว ~10 นาที, บัญชี Google ส่วนตัว, ฟรี)
+1. เปิด https://console.cloud.google.com → แถบบนสุด **Select a project → New project** → ชื่อ `SurgDB` → Create (แล้วเลือก project นี้)
+2. เมนู ☰ → **APIs & Services → Library** → ค้นหา **Google Drive API** → **Enable**
+3. เมนู ☰ → **Google Auth Platform** (หรือ APIs & Services → OAuth consent screen) → **Get started**
+   - App name: `SurgDB` · User support email: email ของคุณ → Next
+   - Audience: **External** → Next · Contact email: email ของคุณ → Next → ติ๊กยอมรับ → **Create**
+4. **Audience → Test users → + Add users** → ใส่ Gmail ที่จะใช้ sync → Save (คงสถานะ *Testing* ไว้)
+5. **Data Access → Add or remove scopes** → ค้น `drive.appdata` → ติ๊ก `.../auth/drive.appdata` → Update → **Save**
+6. **Clients → + Create client**
+   - Application type: **Web application** · Name: `SurgDB web`
+   - Authorized JavaScript origins: `https://chin1152537.github.io`
+   - Authorized redirect URIs: `https://chin1152537.github.io/surgdb/`  (มี / ปิดท้าย)
+   - **Create** → คัดลอก **Client ID** (`xxxx.apps.googleusercontent.com`)
+7. ส่ง Client ID ให้ Claude ฝังในแอป (Client ID ไม่ใช่ความลับ) — หรือวางเองที่ Sync → ตั้งค่าขั้นสูง
+
+> หน้าจอ login จะเตือน “Google hasn’t verified this app” → กด **Continue** (เพราะยังอยู่โหมด Testing — ใช้ได้กับ test users ที่เพิ่มไว้ ≤100 คน)
+
+### F2. เปิดใช้
+1. **iPad** (เครื่องที่มีข้อมูลล่าสุด): Sync ระหว่างเครื่อง → **เชื่อม Google Drive** → login → ได้สถานะ “เปิดอยู่”
+2. **PC**: เปิด `https://chin1152537.github.io/surgdb/` ใน Chrome/Edge (กดไอคอน “ติดตั้งแอป” ที่ช่อง URL ได้) → หน้าแรก **“มีข้อมูลบนเครื่องอื่นแล้ว? เพิ่มเครื่องนี้” → ดึงจาก Google Drive** → login → ใส่รหัสผ่านเดิม
+   (ถ้าใน `SurgicalDB_v4.html` บน PC มีเคสใหม่ที่ยังไม่ได้ส่ง ให้ส่งไฟล์ Sync ไป iPad ก่อน — หลังจากนี้ใช้ลิงก์เว็บแทนไฟล์ HTML)
+3. **iPhone**: เหมือน PC
+4. จากนี้ แก้เครื่องไหน → ส่งขึ้น Drive ภายใน ~10 วินาที → เครื่องอื่นรับเมื่อเปิดแอป / สลับกลับมา / ทุก 1 นาที
+
+- Token Google อายุ ~1 ชม. — เปิดแอปใหม่ระบบต่ออายุให้เอง · ถ้าเห็น “Drive · แตะเพื่อเชื่อมต่อใหม่” ที่ sidebar ให้แตะ (ระหว่างนั้นข้อมูลยังบันทึกในเครื่องตามปกติ)
+- ข้อมูลใน Drive อยู่ในโฟลเดอร์ซ่อนของแอป (มองไม่เห็นในหน้า Drive) และเข้ารหัส AES-256 ก่อนส่ง

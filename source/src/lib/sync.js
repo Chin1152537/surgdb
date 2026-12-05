@@ -32,19 +32,21 @@ export function snapshot(d) {
 }
 
 // stamp records that changed since `prev` snapshot; tombstone deleted ones. Returns new snapshot.
+export let lastStampCount = 0
 export function stampChanges(d, prev, dev) {
-  ensureSyncMeta(d)
+  ensureSyncMeta(d); let n = 0
   const now = new Date().toISOString(), seen = new Set()
   const opSid = Object.fromEntries(d.operations.map(o => [o.id, o._sid]))
   for (const x of d.complications) { const s = opSid[x.operationId]; if (s && x._opSid !== s) x._opSid = s }
   for (const c of COLLS) for (const r of d[c]) {
     const k = `${c}:${r._sid}`; seen.add(k)
-    if (prev[k] !== sig(r)) { r._u = now; r._dev = dev; if (prev[k] === undefined && !r._c) r._c = now; delete d.sync.tomb[k] }
+    if (prev[k] !== sig(r)) { n++; r._u = now; r._dev = dev; if (prev[k] === undefined && !r._c) r._c = now; delete d.sync.tomb[k] }
   }
-  for (const [kk, v] of Object.entries(d.selfScores || {})) { const k = `selfScores:${kk}`; seen.add(k); if (prev[k] !== JSON.stringify(v)) d.sync.ks[k] = now }
-  for (const k of Object.keys(prev)) if (!seen.has(k) && k !== 'settings') d.sync.tomb[k] = now
+  for (const [kk, v] of Object.entries(d.selfScores || {})) { const k = `selfScores:${kk}`; seen.add(k); if (prev[k] !== JSON.stringify(v)) { n++; d.sync.ks[k] = now } }
+  for (const k of Object.keys(prev)) if (!seen.has(k) && k !== 'settings') { n++; d.sync.tomb[k] = now }
   const st = JSON.stringify(SYNC_SETTINGS.map(k => d.settings?.[k] ?? null))
-  if (prev.settings !== undefined && prev.settings !== st) d.sync.settingsU = now
+  if (prev.settings !== undefined && prev.settings !== st) { n++; d.sync.settingsU = now }
+  lastStampCount = n
   return snapshot(d)
 }
 

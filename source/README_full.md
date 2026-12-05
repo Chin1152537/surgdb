@@ -94,3 +94,11 @@ npx vite build                               # → dist/index.html (single file)
 - **Sync ระหว่างเครื่อง** (เมนูใหม่): ส่งไฟล์ `.sdsync.json` (เข้ารหัส AES-256-GCM + gzip) ผ่าน AirDrop/Files → อีกเครื่องรวมข้อมูลรายเคส (last-writer-wins, การลบตามไปด้วย, เลข ID ที่ชนกันถูกเปลี่ยนให้ตรงกันทุกเครื่อง, เคสซ้ำ HN+วันที่+operation ถูกรวม)
 - **เพิ่มเครื่องใหม่**: หน้าแรก “มีข้อมูลบนเครื่องอื่นแล้ว? เพิ่มเครื่องนี้” + รหัสผ่านเดิม · เปลี่ยนรหัสผ่าน/recovery key แล้ว sync → เครื่องอื่นใช้ตาม
 - ข้อมูลบน PC (เปิดไฟล์ HTML) กับบน iPad (เว็บ) เป็นคนละที่เก็บ — ย้าย/รวมด้วย Sync
+
+---
+
+## v4.3 — Sync อัตโนมัติผ่าน Google Drive
+- Sync → **เชื่อม Google Drive**: แต่ละเครื่องเขียนไฟล์ของตัวเอง (`surgdb-<device>.json`, เข้ารหัส) ใน appDataFolder ของ Drive ผู้ใช้ → เครื่องอื่นดึงมารวมอัตโนมัติ (หลังแก้ไข ~10 วิ, เปิดแอป/สลับกลับมา, ทุก 1 นาที)
+- เพิ่มเครื่องใหม่: หน้าแรก → เพิ่มเครื่องนี้ → **ดึงจาก Google Drive**
+- OAuth token flow ไม่ใช้ script ภายนอก, scope `drive.appdata` เท่านั้น, CSP อนุญาต network เฉพาะ `www.googleapis.com`
+- ต้องเปิดผ่าน https (GitHub Pages) — ไฟล์ HTML ในเครื่องใช้ sync แบบไฟล์ได้อย่างเดียว · ตั้งค่า Client ID: `DEPLOY.md` ส่วน F
