@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Lock, ShieldCheck, Loader2, Eye, EyeOff, AlertTriangle, KeyRound, ArrowRight, ArrowLeft, Download, Printer, FileSpreadsheet, PlayCircle, FilePlus2, LifeBuoy, Smartphone } from 'lucide-react'
+import { Lock, ShieldCheck, Loader2, Eye, EyeOff, AlertTriangle, KeyRound, ArrowRight, ArrowLeft, Download, Printer, FileSpreadsheet, PlayCircle, FilePlus2, LifeBuoy, Smartphone, LogIn, UserPlus, Cloud, FileUp, ArchiveRestore, Users } from 'lucide-react'
 import { passStrength, cryptoAvailable } from '../lib/crypto'
 import { SUBSPECIALTIES } from '../lib/constants'
 import * as GD from '../lib/gdrive'
+import { buildLabel } from '../lib/version'
 import { useEffect } from 'react'
 
 const ROLES = ['Surgeon', 'Subspecialty Admin', 'Department Admin', 'Department Head', 'Researcher']
@@ -65,11 +66,11 @@ export function RecoveryKitPanel({ rk, settings, onDone, doneLabel = 'บัน�
   )
 }
 
-export default function LockScreen({ phase, security, legacyInfo, kit, db, lockReason }) {
+export default function LockScreen({ phase, security, legacyInfo, kit, db, lockReason, device }) {
   const [p1, setP1] = useState(''), [p2, setP2] = useState('')
   const [busy, setBusy] = useState(false), [err, setErr] = useState('')
   const [fails, setFails] = useState(0), [wait, setWait] = useState(0)
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(legacyInfo?.operations > 0 ? 0 : 'welcome')
   const [prof, setProf] = useState({ name: '', email: '', role: 'Surgeon', unit: 'General Surgery', institution: 'Department of Surgery', siteCode: '', backupRemindDays: 7 })
   const [forgot, setForgot] = useState(''), [rk, setRk] = useState(''), [wipeTxt, setWipeTxt] = useState('')
   const [kitDone, setKitDone] = useState(false)
@@ -134,37 +135,55 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
   const doJoin = async () => {
     if (!p1) return
     setBusy(true); setErr('')
-    try { await security.join(joinEnv, p1); if (joinEnv._via === 'Google Drive') { const cid = sessionStorage.getItem('surgdb-gd-cid') || gcid; await security.patchDevice({ gdrive: { enabled: true, clientId: cid, seen: {} } }) } } catch (e) { setErr(e.code === 'NEED_PASS' ? 'กรุณาใส่รหัสผ่าน' : e.message) } finally { setBusy(false) }
+    try { if (joinEnv._backup) { await security.restoreJoin(joinEnv, p1); return } await security.join(joinEnv, p1); if (joinEnv._via === 'Google Drive') { const cid = sessionStorage.getItem('surgdb-gd-cid') || gcid; await security.patchDevice({ gdrive: { enabled: true, clientId: cid, seen: {} } }) } } catch (e) { setErr(e.code === 'NEED_PASS' ? 'กรุณาใส่รหัสผ่าน' : e.message) } finally { setBusy(false) }
   }
   // ── first run: onboarding ──
   if (phase === 'setup' && step === 'join') return (
     <Shell wide>
-      <div className="mb-1 flex items-center gap-2 text-lg font-semibold"><Smartphone className="text-brand-600" /> เพิ่มเครื่องนี้ (มีข้อมูลบนเครื่องอื่นแล้ว)</div>
-      <ol className="mb-4 ml-5 list-decimal space-y-1 text-sm text-slate-600">
-        <li>บนเครื่องเดิม: เมนู <b>Sync ระหว่างเครื่อง</b> → <b>ส่งข้อมูลไปอีกเครื่อง</b> → AirDrop / ส่งไฟล์มาเครื่องนี้</li>
-        <li>เลือกไฟล์ด้านล่าง แล้วใส่<b>รหัสผ่านเดียวกับเครื่องเดิม</b> (หรือ recovery key)</li>
-      </ol>
+      <div className="mb-1 flex items-center gap-2 text-lg font-semibold"><LogIn className="text-brand-600" /> เข้าสู่ระบบ (มีบัญชีอยู่แล้ว)</div>
+      <p className="mb-4 text-sm text-slate-500">ดึงข้อมูลของคุณมาที่เครื่องนี้ แล้วใช้<b>รหัสผ่านเดิม</b> — เลือกแหล่งข้อมูล 1 ทาง</p>
       {GD.canUseDrive() && <div className="mb-3 rounded-xl border border-slate-200 p-3">
-        <button className="btn-primary w-full justify-center !py-2.5" disabled={gBusy || !gcid.trim()} onClick={driveJoin}>{gBusy ? <Loader2 size={16} className="animate-spin" /> : null} ดึงจาก Google Drive</button>
+        <button className="btn-primary w-full justify-center !py-2.5" disabled={gBusy || !gcid.trim()} onClick={driveJoin}>{gBusy ? <Loader2 size={16} className="animate-spin" /> : <Cloud size={16} />} ดึงจาก Google Drive (แนะนำ)</button>
         {!GD.DEFAULT_CLIENT_ID && <input className="inp mt-2 font-mono text-xs" placeholder="Google OAuth Client ID" value={gcid} onChange={e => setGcid(e.target.value)} />}
         <p className="mt-1 text-[11px] text-slate-500">ใช้เมื่อเครื่องเดิมเปิด “Sync อัตโนมัติผ่าน Google Drive” แล้ว — login บัญชี Google เดียวกัน</p>
         {driveFiles && <p className="mt-1 text-xs text-emerald-700">พบ {driveFiles.length} เครื่องใน Drive — ใช้ข้อมูลล่าสุดจาก “{joinEnv?.fromName}”</p>}
       </div>}
-      <div className="mb-2 text-center text-xs text-slate-400">— หรือใช้ไฟล์ Sync —</div>
-      <label className="btn-ghost w-full cursor-pointer justify-center !py-2.5"><input type="file" accept=".json,application/json" className="hidden" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const env = JSON.parse(await f.text()); if (env.format !== 'surgdb-sync') throw 0; setJoinEnv(env); setErr('') } catch { setErr('ไม่ใช่ไฟล์ Sync (.sdsync.json)') } }} />{joinEnv ? `✓ ไฟล์จาก “${joinEnv.fromName}” (${joinEnv.n} operations)` : 'เลือกไฟล์ Sync (.sdsync.json)'}</label>
-      {joinEnv && <div className="mt-3"><PassInput autoFocus value={p1} onChange={setP1} placeholder="รหัสผ่านของเครื่องเดิม (หรือ recovery key)" onEnter={doJoin} /></div>}
+      {GD.canUseDrive() && <div className="mb-2 text-center text-xs text-slate-400">— หรือใช้ไฟล์จากเครื่องอื่น —</div>}
+      <label className="btn-ghost mb-2 w-full cursor-pointer justify-center !py-2.5"><FileUp size={16} /><input type="file" accept=".json,application/json" className="hidden" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const env = JSON.parse(await f.text()); if (env.format === 'surgdb-sync') { setJoinEnv(env); setErr('') } else if (env.format === 'surgdb-encrypted') { setJoinEnv({ ...env, _backup: true, fromName: f.name }); setErr('') } else throw 0 } catch { setErr('ไม่ใช่ไฟล์ Sync (.sdsync.json) หรือไฟล์ backup (.sdbx.json)') } }} />{joinEnv && joinEnv._via !== 'Google Drive' ? (joinEnv._backup ? `✓ ไฟล์ backup: ${joinEnv.fromName}` : `✓ ไฟล์ Sync จาก “${joinEnv.fromName}” (${joinEnv.n} operations)`) : 'ไฟล์ Sync (.sdsync.json) หรือ Backup (.sdbx.json)'}</label>
+      <p className="text-[11px] text-slate-500">ไฟล์ Sync: เครื่องเดิม → เมนู Sync → ส่งข้อมูลไปอีกเครื่อง · ไฟล์ Backup: Settings → Backup</p>
+      {joinEnv && <div className="mt-3"><PassInput autoFocus value={p1} onChange={setP1} placeholder="รหัสผ่านเดิม (หรือ recovery key)" onEnter={doJoin} /></div>}
       {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
       <div className="mt-4 flex gap-2">
-        <button className="btn-ghost" onClick={() => { setStep(0); setErr(''); setJoinEnv(null); setP1('') }}><ArrowLeft size={15} /> กลับ</button>
-        <button className="btn-primary flex-1 justify-center !py-2.5" disabled={!joinEnv || !p1 || busy} onClick={doJoin}>{busy ? <Loader2 size={16} className="animate-spin" /> : <KeyRound size={16} />} เพิ่มเครื่องนี้</button>
+        <button className="btn-ghost" onClick={() => { setStep('welcome'); setErr(''); setJoinEnv(null); setP1('') }}><ArrowLeft size={15} /> กลับ</button>
+        <button className="btn-primary flex-1 justify-center !py-2.5" disabled={!joinEnv || !p1 || busy} onClick={doJoin}>{busy ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} />} เข้าสู่ระบบ</button>
       </div>
+    </Shell>
+  )
+  if (phase === 'setup' && step === 'welcome') return (
+    <Shell wide>
+      <div className="mb-1 text-xl font-semibold">Surgical Database</div>
+      <p className="mb-5 text-sm text-slate-500">Case log · outcomes · oncology · competency — ข้อมูลเก็บในเครื่องของคุณ เข้ารหัสทั้งหมด</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <button className="flex flex-col items-start gap-2 rounded-2xl border-2 border-brand-600 bg-brand-50 p-4 text-left hover:bg-brand-100" onClick={() => { setErr(''); setStep('join') }}>
+          <LogIn className="text-brand-700" size={26} />
+          <span className="text-base font-semibold text-brand-900">เข้าสู่ระบบ</span>
+          <span className="text-xs text-slate-600">มีบัญชีแล้ว — ใช้บนเครื่องอื่นอยู่ หรือมีไฟล์ backup · ดึงข้อมูลเดิมมาเครื่องนี้</span>
+        </button>
+        <button className="flex flex-col items-start gap-2 rounded-2xl border-2 border-slate-200 p-4 text-left hover:border-brand-500 hover:bg-slate-50" onClick={() => { setErr(''); setStep(0) }}>
+          <UserPlus className="text-slate-700" size={26} />
+          <span className="text-base font-semibold">สมัครใช้งานใหม่</span>
+          <span className="text-xs text-slate-600">ผู้ใช้ใหม่ — สร้างฐานข้อมูลส่วนตัวใหม่ ตั้งรหัสผ่าน และรับ Recovery Kit</span>
+        </button>
+      </div>
+      <p className="mt-4 text-[11px] text-slate-400">ไม่แน่ใจ? ถ้าเคยบันทึกเคสในแอปนี้บน iPad / iPhone / คอมพิวเตอร์เครื่องอื่นแล้ว ให้เลือก “เข้าสู่ระบบ” — ถ้าสมัครใหม่ จะได้ฐานข้อมูลแยกที่ว่างเปล่า</p>
     </Shell>
   )
   if (phase === 'setup') {
     if (step === 0) return (
       <Shell wide>
         <Steps n={0} of={4} />
-        <div className="mb-1 text-lg font-semibold">ยินดีต้อนรับสู่ Surgical Database</div>
+        <button className="mb-2 flex items-center gap-1 text-xs text-slate-400" onClick={() => setStep('welcome')}><ArrowLeft size={13} /> กลับ</button>
+        <div className="mb-1 flex items-center gap-2 text-lg font-semibold"><UserPlus className="text-brand-600" size={20} /> สมัครใช้งานใหม่</div>
         <p className="mb-4 text-sm text-slate-500">บันทึก case log, outcome, complication และ competency ของคุณ — ข้อมูลเก็บ<b>ในเครื่องนี้เท่านั้น</b> เข้ารหัสทั้งหมด ไม่ส่งออกอินเทอร์เน็ต</p>
         {legacyInfo?.operations > 0 && <div className="mb-3 rounded-lg bg-sky-50 p-3 text-sm text-sky-800">พบข้อมูลจากเวอร์ชันก่อน ({legacyInfo.operations} operations, {legacyInfo.patients} patients) — จะถูกย้ายเข้าที่เก็บแบบเข้ารหัส แล้ว<b>ลบสำเนาที่ไม่เข้ารหัสทิ้ง</b></div>}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -176,7 +195,7 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
           <label className="block"><span className="lbl">Site code (ไม่บังคับ)</span><input className="inp font-mono uppercase" value={prof.siteCode} onChange={e => P('siteCode', cleanSite(e.target.value))} placeholder="เช่น CNMI" /></label>
         </div>
         {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
-        <button className="mt-3 w-full rounded-lg border border-dashed border-slate-300 py-2 text-sm text-slate-600 hover:border-brand-500 hover:text-brand-700" onClick={() => { setErr(''); setStep('join') }}><Smartphone size={14} className="mr-1 inline" /> มีข้อมูลบนเครื่องอื่นแล้ว? เพิ่มเครื่องนี้</button>
+        <button className="mt-3 w-full text-center text-xs text-slate-500 underline" onClick={() => { setErr(''); setStep('join') }}>มีบัญชีอยู่แล้ว? เข้าสู่ระบบแทน</button>
         <button className="btn-primary mt-3 w-full justify-center !py-2.5" onClick={() => { if (!prof.name.trim()) return setErr('กรุณาใส่ชื่อ'); if (prof.email && !/^\S+@\S+\.\S+$/.test(prof.email.trim())) return setErr('รูปแบบ email ไม่ถูกต้อง'); setErr(''); setStep(1) }}>ถัดไป <ArrowRight size={16} /></button>
       </Shell>
     )
@@ -202,7 +221,8 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
   // ── locked ──
   return (
     <Shell>
-      <div className="mb-1 flex items-center gap-2 text-lg font-semibold"><Lock className="text-brand-600" /> {lockReason === 'auto' ? 'ล็อกอัตโนมัติ (ไม่ได้ใช้งาน)' : 'เข้าสู่ระบบ Surgical Database'}</div>
+      <div className="mb-1 flex items-center gap-2 text-lg font-semibold"><Lock className="text-brand-600" /> {lockReason === 'auto' ? 'ล็อกอัตโนมัติ (ไม่ได้ใช้งาน)' : 'เข้าสู่ระบบ'}</div>
+      {device?.hint?.name && !forgot && <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3"><div className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-600 text-lg font-bold text-white">{device.hint.name.replace(/^(นพ\.|พญ\.|ดร\.|Dr\.?)\s*/i, '').trim().slice(0, 1)}</div><div><div className="font-semibold">{device.hint.name}</div>{device.hint.email && <div className="text-xs text-slate-500">{device.hint.email}</div>}</div></div>}
       {lockReason === 'logout' && !forgot && <p className="mb-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">ออกจากระบบเรียบร้อย — ข้อมูลบันทึกและเข้ารหัสแล้ว</p>}
       {!forgot && <>
         <p className="mb-4 text-sm text-slate-500">ใส่รหัสผ่านเพื่อเข้าใช้งาน</p>
@@ -210,7 +230,7 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
           <PassInput autoFocus value={p1} onChange={setP1} placeholder="รหัสผ่าน" onEnter={doUnlock} />
           {err && <p className="text-sm text-rose-600">{err}{fails >= 3 ? ` (ผิด ${fails} ครั้ง)` : ''}</p>}
           <button className="btn-primary w-full justify-center !py-2.5" disabled={busy || !!wait || !p1} onClick={doUnlock}>{busy ? <><Loader2 size={16} className="animate-spin" /> กำลังถอดรหัส…</> : wait ? `รอ ${wait} วินาที` : <><KeyRound size={16} /> เข้าสู่ระบบ</>}</button>
-          <button className="w-full text-center text-xs text-slate-400 hover:text-slate-600" onClick={() => { setForgot('menu'); setErr(''); setP1('') }}>ลืมรหัสผ่าน?</button>
+          <div className="flex justify-between text-xs"><button className="text-slate-400 hover:text-slate-600" onClick={() => { setForgot('menu'); setErr(''); setP1('') }}>ลืมรหัสผ่าน?</button><button className="text-slate-400 hover:text-slate-600" onClick={() => { setForgot('other'); setErr(''); setP1('') }}>ไม่ใช่คุณ? ใช้บัญชีอื่น</button></div>
         </div>
       </>}
       {forgot === 'menu' && <div className="mt-3 space-y-2">
@@ -226,11 +246,16 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
         <button className="btn-primary w-full justify-center !py-2.5" disabled={busy || !rk} onClick={doRecover}>{busy ? <Loader2 size={16} className="animate-spin" /> : <KeyRound size={16} />} ตั้งรหัสผ่านใหม่และปลดล็อก</button>
         <button className="w-full text-center text-xs text-slate-400" onClick={() => setForgot('menu')}>← กลับ</button>
       </div>}
+      {forgot === 'other' && <div className="mt-3 space-y-3 text-sm">
+        <div className="flex gap-2 rounded-lg bg-slate-50 p-3 text-slate-600"><Users size={18} className="shrink-0 text-slate-500" /><div>แอปบน browser นี้ใช้ได้<b>ทีละ 1 บัญชี</b> (ข้อมูลเข้ารหัสของบัญชีเดิมเก็บอยู่ในเครื่องนี้) · ถ้าจะใช้บัญชีอื่น / สมัครใหม่ ต้องลบข้อมูลบัญชีเดิมออกจากเครื่องนี้ก่อน<br /><span className="text-xs text-slate-500">ข้อมูลบัญชีเดิมไม่หายถ้ามีใน Google Drive, เครื่องอื่น หรือไฟล์ backup — เจ้าของเข้าสู่ระบบกลับมาได้ภายหลัง</span><br /><span className="text-xs text-slate-500">ทางเลือก: ใช้ browser อื่น (เช่น Edge ↔ Chrome) หรือ Chrome profile อื่น สำหรับอีกบัญชี โดยไม่ต้องลบ</span></div></div>
+        <button className="btn-ghost w-full justify-center text-rose-700" onClick={() => setForgot('wipe')}>ลบบัญชีนี้ออกจากเครื่องนี้…</button>
+        <button className="w-full text-center text-xs text-slate-400" onClick={() => setForgot('')}>← กลับไปเข้าสู่ระบบ</button>
+      </div>}
       {forgot === 'wipe' && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-        <p className="flex gap-1"><AlertTriangle size={14} className="shrink-0" /> ลบข้อมูลในเครื่องนี้ แล้วตั้งค่าใหม่ จากนั้น Restore จากไฟล์ backup (ใช้รหัสผ่าน หรือ recovery key ตอนสร้าง backup)</p>
+        <p className="flex gap-1"><AlertTriangle size={14} className="shrink-0" /> ลบข้อมูลบัญชีนี้ในเครื่องนี้ → กลับไปหน้าแรก (เข้าสู่ระบบ / สมัครใหม่) · กู้คืนได้จาก Google Drive, เครื่องอื่น หรือไฟล์ backup เท่านั้น</p>
         <input className="inp mt-2 !py-1" placeholder="พิมพ์ DELETE เพื่อยืนยัน" value={wipeTxt} onChange={e => setWipeTxt(e.target.value)} />
         <button className="btn mt-2 w-full justify-center bg-rose-600 text-white" disabled={wipeTxt !== 'DELETE'} onClick={() => security.wipeEverything()}>ลบข้อมูลทั้งหมดในเครื่องนี้</button>
-        <button className="mt-2 w-full text-center text-xs text-slate-500" onClick={() => setForgot('menu')}>← กลับ</button>
+        <button className="mt-2 w-full text-center text-xs text-slate-500" onClick={() => setForgot('')}>← กลับ</button>
       </div>}
     </Shell>
   )
@@ -240,9 +265,9 @@ function Shell({ children, wide }) {
   return (
     <div className="flex min-h-full items-center justify-center bg-ink-900 p-4">
       <div className={`w-full ${wide ? 'max-w-lg' : 'max-w-md'} rounded-2xl bg-white p-6 shadow-xl`}>
-        <div className="mb-5 text-xs font-medium uppercase tracking-wider text-slate-400">Surgical Database · v4.3</div>
+        <div className="mb-5 text-xs font-medium uppercase tracking-wider text-slate-400">Surgical Database · {buildLabel}</div>
         {children}
-        <p className="mt-5 flex items-center gap-1.5 border-t border-slate-100 pt-3 text-[11px] text-slate-400"><ShieldCheck size={13} /> PBKDF2-SHA256 → AES-256-GCM · ทำงานในเครื่อง ไม่มี network</p>
+        <p className="mt-5 flex items-center gap-1.5 border-t border-slate-100 pt-3 text-[11px] text-slate-400"><ShieldCheck size={13} /> ข้อมูลเข้ารหัส AES-256 ในเครื่องของคุณ · ไม่มี server กลาง</p>
       </div>
     </div>
   )

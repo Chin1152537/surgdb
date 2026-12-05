@@ -60,7 +60,7 @@ export default function App() {
     if (phase === 'locked' && g?.enabled && canUseDrive() && navigator.onLine && !getToken() && !sessionStorage.getItem('surgdb-gd-silent')) { sessionStorage.setItem('surgdb-gd-silent', '1'); silentRedirect(Drive.clientId(), g.email) }
   }, [phase, device])
 
-  if (phase !== 'open' || !db) return <LockScreen phase={phase} security={security} legacyInfo={legacyInfo} kit={kit} db={db} lockReason={lockReason} />
+  if (phase !== 'open' || !db) return <LockScreen phase={phase} security={security} legacyInfo={legacyInfo} kit={kit} db={db} lockReason={lockReason} device={store.device} />
 
   const [page, ...rest] = route.split('/'); const param = rest.join('/')
   const role = db.settings.currentRole

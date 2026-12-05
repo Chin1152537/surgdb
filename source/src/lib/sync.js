@@ -4,7 +4,7 @@
 // between devices; collisions are renumbered on the receiving side and references repaired.
 
 export const COLLS = ['patients', 'operations', 'complications', 'reflections', 'surgeons', 'catalog']
-export const SYNC_SETTINGS = ['currentSurgeonId', 'currentRole', 'institution', 'siteCode', 'specialtyEnabled', 'userName', 'userEmail', 'importMappings', 'customCauses', 'backupRemindDays']
+export const SYNC_SETTINGS = ['currentSurgeonId', 'currentRole', 'institution', 'siteCode', 'specialtyEnabled', 'userName', 'userEmail', 'importMappings', 'customCauses', 'backupRemindDays', 'procTemplates']
 const EPOCH = '1970-01-01T00:00:00.000Z'
 const rid = () => Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
 const pad = (n, w) => String(n).padStart(w, '0')

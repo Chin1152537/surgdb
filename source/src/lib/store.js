@@ -61,6 +61,7 @@ export function emptyDB() {
       specialtyEnabled: Object.fromEntries(SUBSPECIALTIES.map(s => [s, true])),
       lastBackupAt: null,
       backupRemindDays: 7,
+      procTemplates: {},
       userName: '',
       userEmail: '',
       recoveryKitAt: null,
@@ -157,7 +158,12 @@ export function useDBProvider() {
   const pendingRef = useRef(null)
   const devRef = useRef({ id: 'dev', name: 'This device' }), snapRef = useRef(null)
   const [device, setDevice] = useState(null)
-  const loaded = data => { snapRef.current = snapshot(data); setDb(data) }
+  const loaded = data => {
+    snapRef.current = snapshot(data); setDb(data)
+    const h = { name: data.settings.userName || data.surgeons?.find(x => x.id === data.settings.currentSurgeonId)?.name || '', email: data.settings.userEmail || '' }
+    const cur = devRef.current.hint || {}
+    if (h.name !== cur.name || h.email !== cur.email) { const nd = { ...devRef.current, hint: h }; devRef.current = nd; setDevice(nd); idbPut('device', nd).catch(() => { }) }
+  }
 
   useEffect(() => { (async () => {
     try {
@@ -272,7 +278,24 @@ export function useDBProvider() {
       clearTimeout(timer.current); pendingRef.current = null
       try { await idbDel(ENC_KEY) } catch { }
       await wipePlaintext()
+      const nd = { ...devRef.current, hint: null, gdrive: { clientId: devRef.current.gdrive?.clientId } }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
+      try { sessionStorage.removeItem('surgdb-gd-token') } catch { }
       dekRef.current = null; keysRef.current = null; setDb(null); setLegacyInfo(null); setPhase('setup')
+    },
+    // sign in on a fresh device from an encrypted backup file
+    async restoreJoin(env, secret) {
+      let r
+      try { r = await openAny(env, secret) } catch { throw new Error('รหัสผ่าน / recovery key ของไฟล์ backup ไม่ถูกต้อง') }
+      const data = hydrate(r.data)
+      if (env.v === 2 && r.dek) {
+        dekRef.current = r.dek; keysRef.current = env.keys
+        audit(data, 'Signed in on this device from a backup file'); await persist(data); await wipePlaintext(); loaded(data); setPhase('open'); return
+      }
+      // old (v1) backup → new data key + recovery key
+      const dek = await newDEK(), rk = newRecoveryKey()
+      keysRef.current = { pass: await wrapDEK(dek, secret, KDF_ITER), recovery: await wrapDEK(dek, normRecoveryKey(rk), RK_ITER), u: new Date().toISOString() }; dekRef.current = dek
+      data.settings.recoveryKitAt = new Date().toISOString(); audit(data, 'Signed in from an older backup file; new recovery key issued')
+      await persist(data); await wipePlaintext(); loaded(data); setKit({ rk, reason: 'upgrade' }); setPhase('kit')
     },
     // backup = same envelope (opens with the passphrase OR recovery key in use at backup time)
     async sealBackup(data) { return seal2(dekRef.current, keysRef.current, data) },
@@ -329,6 +352,7 @@ export function useDBProvider() {
       await persist(data); await wipePlaintext(); loaded(data); setPhase('open')
       const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
     },
+    async flushNow() { await flush() },
     async patchDevice(patch) { const nd = { ...devRef.current, ...patch }; devRef.current = nd; setDevice(nd); await idbPut('device', nd); return nd },
     getDevice() { return devRef.current },
     async renameDevice(name) { const nd = { ...devRef.current, name: name.trim().slice(0, 40) || devRef.current.name }; devRef.current = nd; setDevice(nd); await idbPut('device', nd) },
