@@ -1,0 +1,9 @@
+node_modules/
+source/node_modules/
+source/dist/
+# never commit patient data
+*.sdbx.json
+*.sdsync.json
+*.xlsx
+*.xls
+*.csv

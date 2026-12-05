@@ -1,0 +1,151 @@
+import ExcelJS from 'exceljs'
+import { DICT_OPERATIONS, DICT_COMPLICATIONS, SUBSPECIALTIES, SEX, ASA, APPROACHES, URGENCY, YESNO, CD_GRADES, CD_RANK, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, ANESTHESIA, SPECIALTY_FIELDS } from './constants'
+
+const b = v => (v === true ? 1 : v === false ? 0 : null)
+const d = s => (s ? new Date(s + 'T00:00:00Z') : null)
+const n = v => (v === '' || v === null || v === undefined || isNaN(+v) ? null : +v)
+
+export function operationRow(o, ctx) {
+  const prim = (o.surgeons || []).find(s => s.role === 'Primary')
+  return {
+    Operation_ID: o.id,
+    Patient_ID: o.patient?.studyId || null,
+    HN: o.patient?.hn || null,
+    Patient_Name: o.patient?.name || null,
+    Subspecialty: o.subspecialty || null,
+    Operation_Date: d(o.opDate),
+    Year: o.year, Month: o.month,
+    Age: n(o.age), Sex: o.sex || null, ASA: o.asa || null, BMI: n(o.bmi),
+    Diagnosis: o.diagnosis || null, Pathology: o.pathology || null,
+    Operation_Name: o.operationName || null,
+    Procedure_Group: (o.procedureIds || []).map(id => ctx.catalogById[id]?.name).filter(Boolean).join('; ') || null,
+    Urgency: o.urgency || null, Surgical_Approach: o.approach || null, Anesthesia: o.anesthesia || null,
+    Surgeon_ID: prim?.surgeonId || null, Primary_Surgeon_Other: prim ? null : (o.primarySurgeonText || null), Surgeon_Role: o.myRole || null,
+    Operative_Time: n(o.opTime), EBL: n(o.ebl),
+    Transfusion: b(o.transfusion), Conversion: b(o.conversion), Drain: b(o.drain), Wound_Class: o.woundClass || null,
+    Any_Complication: o.anyCx ? 1 : 0, N_Complications: o.nCx,
+    Max_CD_Grade: o.maxCD || 'None', Max_CD_Numeric: o.maxCDRank,
+    Major_Complication: o.majorCx ? 1 : 0,
+    Reoperation: b(!!o.reoperation), Length_of_Stay: n(o.los), Discharge_Date: d(o.dischargeDate),
+    Readmission_30d: b(!!o.readmission30d), Mortality_30d: o.death ? 1 : 0, ICU_Admission: b(o.icu),
+    FollowUp_Complete: o.followUpComplete ? 1 : 0,
+    ...Object.fromEntries(Object.values(SPECIALTY_FIELDS).flat().map(f => [f.key, typeof o.specialty?.[f.key] === 'boolean' ? (o.specialty[f.key] ? 1 : 0) : (f.type === 'number' ? n(o.specialty?.[f.key]) : (o.specialty?.[f.key] || null))])),
+  }
+}
+export const OP_COLUMNS = Object.keys(operationRow({ surgeons: [], specialty: {} }, { catalogById: {} }))
+export const IDENTIFIER_COLUMNS = ['HN', 'Patient_Name']
+
+export function complicationRows(ops) {
+  const out = []
+  for (const o of ops) for (const c of o.cxs) {
+    const pod = c.date && o.opDate ? Math.round((new Date(c.date) - new Date(o.opDate)) / 864e5) : null
+    out.push({
+      Complication_ID: c.id, Operation_ID: o.id, Complication_Date: d(c.date), Postop_Day: pod,
+      Complication_Type: c.type || null, Complication_Detail: c.detail || null,
+      Clavien_Dindo_Grade: c.grade || null, Clavien_Dindo_Numeric: c.grade ? CD_RANK[c.grade] : null,
+      Intervention_or_Treatment: c.treatment || null, Event_Timing: c.timing || null,
+    })
+  }
+  return out
+}
+
+// Multicenter: prefix IDs with site code (internal IDs unchanged) and add Site column
+export const ID_COL = /^(Operation|Patient|Complication|Surgeon|Recurrence)_ID$/
+export const cleanSite = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10)
+export function withSite(rows, cols, site) {
+  site = cleanSite(site)
+  if (!site || !cols.some(c => ID_COL.test(c))) return [rows, cols]
+  const idc = cols.filter(c => ID_COL.test(c))
+  const pre = v => (v === null || v === undefined || v === '' || String(v).startsWith(site + '-') ? v : `${site}-${v}`)
+  return [rows.map(r => { const o = { Site: site, ...r }; idc.forEach(c => { o[c] = pre(r[c]) }); return o }), ['Site', ...cols.filter(c => c !== 'Site')]]
+}
+
+const HEAD = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B6E56' } }
+function writeTable(ws, rows, cols) {
+  ws.columns = cols.map(k => ({ header: k, key: k, width: Math.min(40, Math.max(12, k.length + 2)) }))
+  rows.forEach(r => ws.addRow(Object.fromEntries(cols.map(k => [k, r[k]]))))
+  const h = ws.getRow(1); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.fill = HEAD
+  ws.views = [{ state: 'frozen', ySplit: 1 }]
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } }
+  cols.forEach((k, i) => { if (/_Date$/.test(k)) ws.getColumn(i + 1).numFmt = 'yyyy-mm-dd' })
+}
+
+export async function buildWorkbook({ ops, columns, deidentified, filterText, catalog, causes, site }) {
+  const wb = new ExcelJS.Workbook()
+  wb.creator = 'Surgical Database'; wb.created = new Date()
+  const catalogById = Object.fromEntries(catalog.map(c => [c.id, c]))
+  const cols = columns.filter(c => !(deidentified && IDENTIFIER_COLUMNS.includes(c)))
+  if (!cols.includes('Operation_ID')) cols.unshift('Operation_ID')
+  const opRows = ops.map(o => operationRow(o, { catalogById }))
+  const cxRows = complicationRows(ops)
+
+  // START_HERE
+  const s = wb.addWorksheet('START_HERE')
+  s.getColumn(1).width = 28; s.getColumn(2).width = 110
+  const lines = [
+    ['SURGICAL DATABASE — RESEARCH EXPORT', ''],
+    ['Exported', new Date().toLocaleString()],
+    ['Dataset type', deidentified ? 'DE-IDENTIFIED (HN / name removed; Patient_ID = pseudonymous Study ID)' : 'IDENTIFIED — contains HN and patient name. Store on hospital-approved storage only.'],
+    ['Site', cleanSite(site) ? `${cleanSite(site)} — all IDs prefixed “${cleanSite(site)}-” so files from several hospitals can be merged without ID collision` : 'Not set (single-centre). Set a Site code in Settings before multicentre pooling.'],
+    ['Filters applied', filterText || 'None (all records)'],
+    ['Records', `${opRows.length} operations, ${cxRows.length} complication events, ${new Set(opRows.map(r => r.Patient_ID)).size} patients`],
+    ['', ''],
+    ['DATA STRUCTURE', ''],
+    ['01_Operations', 'One row per operation (unit of analysis for operation-level outcomes). Primary key: Operation_ID. Patients with >1 operation share Patient_ID → consider clustering (GEE / mixed models).'],
+    ['02_Complications', 'One row per complication event (long format). Foreign key: Operation_ID. An operation may have 0..n rows.'],
+    ['03_Data_Dictionary', 'Variable name, label, type, coding, unit and definition.'],
+    ['04_Lookups', 'Allowed values for categorical variables.'],
+    ['', ''],
+    ['IMPORTANT DEFINITIONS', ''],
+    ['Complication', 'Any deviation from the normal postoperative course within 30 days (Clavien-Dindo classification; Dindo D, Demartines N, Clavien PA. Ann Surg 2004;240:205-13).'],
+    ['Major complication', 'Clavien-Dindo grade ≥ IIIa (Major_Complication = 1).'],
+    ['Max_CD_Grade', 'Highest grade among all complication events of the operation (derived automatically).'],
+    ['30-day mortality', 'Death within 30 days of the index operation, or any complication graded CD V.'],
+    ['Denominators', 'Rates in the app use all operations in the filtered set as denominator unless stated (conversion: MIS operations only).'],
+    ['Missing data', 'Empty cell = not recorded. Binary variables: 1 = Yes, 0 = No. FollowUp_Complete = 0 means 30-day outcomes may be incomplete.'],
+    ['', ''],
+    ['IMPORTING', ''],
+    ['R', 'readxl::read_excel("file.xlsx", sheet = "01_Operations")'],
+    ['Stata', 'import excel using "file.xlsx", sheet("01_Operations") firstrow clear'],
+    ['SPSS', 'File → Import Data → Excel → select sheet 01_Operations, "Read variable names from first row"'],
+  ]
+  lines.forEach(l => s.addRow(l))
+  s.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0B6E56' } }
+  ;[8, 14, 22].forEach(r => { s.getRow(r).font = { bold: true, color: { argb: 'FF0B6E56' } } })
+  s.getColumn(2).alignment = { wrapText: true, vertical: 'top' }
+  if (!deidentified) s.getCell('B3').font = { bold: true, color: { argb: 'FFB91C1C' } }
+
+  writeTable(wb.addWorksheet('01_Operations'), ...withSite(opRows, cols, site))
+  writeTable(wb.addWorksheet('02_Complications'), ...withSite(cxRows, Object.keys(cxRows[0] || complicationRows([{ cxs: [{}], id: '' }])[0]), site))
+
+  const dd = wb.addWorksheet('03_Data_Dictionary')
+  const specDict = Object.entries(SPECIALTY_FIELDS).flatMap(([sp, fs]) => fs.map(f => [f.key, f.label, f.type === 'number' ? 'Numeric' : 'Categorical', f.options ? f.options.join(' / ') : (f.type === 'yesno' ? 'Yes / No' : 'Free text'), '', `${sp}-specific variable (optional)`]))
+  const ddRows = [
+    ...(cleanSite(site) ? [['01_Operations', 'Site', 'Site (hospital) code', 'String', '', '', 'Contributing centre; set in Settings. All *_ID values carry this prefix.'], ['02_Complications', 'Site', 'Site (hospital) code', 'String', '', '', 'Contributing centre']] : []),
+    ...DICT_OPERATIONS.filter(r => cols.includes(r[0])).map(r => ['01_Operations', ...r]),
+    ...specDict.filter(r => cols.includes(r[0])).map(r => ['01_Operations', ...r]),
+    ...(!deidentified ? [['01_Operations', 'HN', 'Hospital number', 'String', '', '', 'DIRECT IDENTIFIER'], ['01_Operations', 'Patient_Name', 'Patient name', 'String', '', '', 'DIRECT IDENTIFIER']].filter(r => cols.includes(r[1])) : []),
+    ...DICT_COMPLICATIONS.map(r => ['02_Complications', ...r]),
+  ]
+  writeTable(dd, ddRows.map(r => ({ Sheet: r[0], Variable: r[1], Label: r[2], Type: r[3], Coding: r[4], Unit: r[5], Definition: r[6] })), ['Sheet', 'Variable', 'Label', 'Type', 'Coding', 'Unit', 'Definition'])
+  dd.getColumn(7).width = 70; dd.getColumn(3).width = 36; dd.getColumn(5).width = 36
+
+  const lk = wb.addWorksheet('04_Lookups')
+  const lists = [['Subspecialty', SUBSPECIALTIES], ['Sex', SEX], ['ASA', ASA], ['Urgency', URGENCY], ['Surgical_Approach', APPROACHES], ['Anesthesia', ANESTHESIA], ['YesNo (1/0)', YESNO.map(x => `${x} = ${x === 'Yes' ? 1 : 0}`)], ['Clavien_Dindo_Grade', CD_GRADES.map(g => `${g} (${CD_RANK[g]}) — ${CD_DESC[g]}`)], ['Complication_Type (cause)', causes || COMPLICATION_CATEGORIES], ['Event_Timing', EVENT_TIMING], ['Procedure_Group', catalog.map(c => c.name)]]
+  lists.forEach(([name], i) => { lk.getColumn(i + 1).width = name === 'Clavien_Dindo_Grade' ? 70 : 28 })
+  lk.addRow(lists.map(l => l[0]))
+  const max = Math.max(...lists.map(l => l[1].length))
+  for (let r = 0; r < max; r++) lk.addRow(lists.map(l => l[1][r] ?? null))
+  lk.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }; lk.getRow(1).fill = HEAD
+
+  return wb
+}
+
+export function toCSV(rows, cols) {
+  const esc = v => { if (v === null || v === undefined) return ''; if (v instanceof Date) return v.toISOString().slice(0, 10); const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+  return '﻿' + [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n')
+}
+export function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove() }, 1000)
+}

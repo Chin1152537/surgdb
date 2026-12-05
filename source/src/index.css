@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+html,body,#root{height:100%}
+body{font-family:"Sarabun","Leelawadee UI","Tahoma",system-ui,sans-serif;color:#1e293b;-webkit-font-smoothing:antialiased}
+.tnum{font-variant-numeric:tabular-nums}
+@layer components{
+ .card{@apply bg-white rounded-xl border border-slate-200 shadow-sm}
+ .btn{@apply inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:opacity-50}
+ .btn-primary{@apply btn bg-brand-600 text-white hover:bg-brand-700}
+ .btn-ghost{@apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-50}
+ .btn-danger{@apply btn border border-rose-300 bg-white text-rose-700 hover:bg-rose-50}
+ .inp{@apply w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100}
+ .lbl{@apply mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500}
+ .th{@apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap}
+ .td{@apply px-3 py-2 text-sm border-t border-slate-100}
+ .chip{@apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium}
+}
+
+@media print {
+  body * { visibility: hidden !important; }
+  .print-kit, .print-kit * { visibility: visible !important; }
+  .print-kit { position: fixed; left: 24px; top: 24px; right: 24px; border: 2px dashed #0b6e56; }
+}
+
+/* iOS Safari zooms into inputs smaller than 16px — keep form fields at 16px on phones/tablets */
+@media (max-width: 1024px) and (pointer: coarse) {
+  input, select, textarea, .inp { font-size: 16px !important; }
+}

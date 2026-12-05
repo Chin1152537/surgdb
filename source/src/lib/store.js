@@ -1,0 +1,450 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { DEFAULT_CATALOG, CD_RANK, SUBSPECIALTIES, guessStoma } from './constants'
+import { isSealed, KDF_ITER, RK_ITER, newDEK, wrapDEK, unwrapDEK, seal2, openAny, newRecoveryKey, normRecoveryKey, open2 } from './crypto'
+import { demoRecords } from './demo'
+import { mergeImport } from './importExcel'
+import { ensureSyncMeta, snapshot, stampChanges, mergeSync, syncPayload, gz, gunz } from './sync'
+import { randomBytes, b64, unb64 } from './crypto'
+
+// one-time data migrations for databases created by earlier versions
+export function migrate(d) {
+  d.migrations = d.migrations || {}
+  if (!d.migrations.ugi) {
+    let n = 0
+    for (const o of d.operations || []) if ((o.legacyField || '').toUpperCase() === 'UGI' && o.subspecialty === 'General Surgery') { o.subspecialty = 'UGI'; n++ }
+    const have = new Set((d.catalog || []).map(c => c.id))
+    const add = DEFAULT_CATALOG.filter(c => c.group === 'Upper GI' && !have.has(c.id))
+    if (add.length) { const i = d.catalog.findIndex(c => c.group === 'Vascular / Trauma'); d.catalog.splice(i < 0 ? d.catalog.length : i, 0, ...add) }
+    d.settings.specialtyEnabled = { ...(d.settings.specialtyEnabled || {}), UGI: d.settings.specialtyEnabled?.UGI ?? true }
+    ;(d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Added UGI subspecialty: moved ${n} legacy UGI operations, added ${add.length} Upper GI catalog items` })
+    d.migrations.ugi = true
+  }
+  if (!d.migrations.stoma) {
+    let renamed = 0, filled = 0
+    for (const o of d.operations || []) {
+      o.specialty = o.specialty || {}
+      if (o.specialty.cr_stoma === 'Loop colostomy') { o.specialty.cr_stoma = guessStoma(o.operationName) || 'Loop colostomy (other site)'; renamed++ }
+      if (o.subspecialty === 'Colorectal' && !o.specialty.cr_stoma) { const g = guessStoma(o.operationName); if (g) { o.specialty.cr_stoma = g; filled++ } }
+    }
+    ;(d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Stoma options split (right/left loop transverse colostomy): re-coded ${renamed}, pre-filled ${filled} from operation name` })
+    d.migrations.stoma = true
+  }
+  return d
+}
+
+const DB_NAME = 'surgical-db'
+const STORE = 'kv'
+const KEY = 'db-v1'          // legacy plaintext (v1–v3) — migrated then wiped
+const ENC_KEY = 'db-enc-v1'  // v4+: AES-GCM envelope
+export const SCHEMA_VERSION = 1
+
+export function emptyDB() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    counters: { op: 0, pt: 0, cx: 0, sg: 1, rf: 0 },
+    patients: [],
+    operations: [],
+    complications: [],
+    reflections: [],
+    selfScores: {},
+    drafts: {},
+    surgeons: [{ id: 'S-001', name: 'Me (default user)', unit: 'General Surgery', role: 'Surgeon', active: true }],
+    catalog: DEFAULT_CATALOG,
+    settings: {
+      currentSurgeonId: 'S-001',
+      currentRole: 'Surgeon',
+      institution: 'Department of Surgery',
+      siteCode: '',
+      autoLockMin: 10,
+      specialtyEnabled: Object.fromEntries(SUBSPECIALTIES.map(s => [s, true])),
+      lastBackupAt: null,
+      backupRemindDays: 7,
+      userName: '',
+      userEmail: '',
+      recoveryKitAt: null,
+      importMappings: {},
+    },
+    audit: [],
+    migrations: { ugi: true, stoma: true },
+  }
+}
+const hydrate = d => ensureSyncMeta(migrate({ ...emptyDB(), ...d, drafts: d.drafts || {}, migrations: d.migrations || {}, settings: { ...emptyDB().settings, ...(d.settings || {}) } }))
+
+function idbOpen() {
+  return new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('IndexedDB is not available in this browser'))
+    const r = indexedDB.open(DB_NAME, 1)
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE)
+    r.onsuccess = () => res(r.result)
+    r.onerror = () => rej(r.error)
+  })
+}
+async function idbGet(k) {
+  const db = await idbOpen()
+  return new Promise((res, rej) => { const t = db.transaction(STORE, 'readonly').objectStore(STORE).get(k); t.onsuccess = () => res(t.result ?? null); t.onerror = () => rej(t.error) })
+}
+async function idbPut(k, v) {
+  const db = await idbOpen()
+  return new Promise((res, rej) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error) })
+}
+async function idbDel(k) {
+  const db = await idbOpen()
+  return new Promise((res, rej) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(k); t.oncomplete = res; t.onerror = () => rej(t.error) })
+}
+async function legacyPlaintext() {
+  let d = null
+  try { d = await idbGet(KEY) } catch { }
+  if (!d) try { const s = localStorage.getItem(KEY); d = s ? JSON.parse(s) : null } catch { }
+  return d
+}
+async function wipePlaintext() {
+  try { await idbDel(KEY) } catch { }
+  try { localStorage.removeItem(KEY); Object.keys(localStorage).filter(k => k.startsWith('surgdb-draft')).forEach(k => localStorage.removeItem(k)) } catch { }
+}
+
+const pad = (n, w) => String(n).padStart(w, '0')
+export const uid = () => Math.random().toString(36).slice(2, 10)
+
+// ── Derived helpers ──
+export function maxGrade(cxs) {
+  let best = null
+  for (const c of cxs) if (c.grade && (!best || CD_RANK[c.grade] > CD_RANK[best])) best = c.grade
+  return best
+}
+export function deriveOp(op, cxByOp) {
+  const cxs = cxByOp[op.id] || []
+  const g = maxGrade(cxs)
+  const rank = g ? CD_RANK[g] : 0
+  return {
+    ...op,
+    cxs,
+    nCx: cxs.length,
+    anyCx: cxs.length > 0,
+    maxCD: g,
+    maxCDRank: rank,
+    majorCx: rank >= 3,
+    death: !!op.mortality30d || g === 'V',
+    year: op.opDate ? +op.opDate.slice(0, 4) : null,
+    month: op.opDate ? +op.opDate.slice(5, 7) : null,
+    ym: op.opDate ? op.opDate.slice(0, 7) : null,
+  }
+}
+export function completeness(op) {
+  const req = ['opDate', 'subspecialty', 'operationName', 'urgency', 'approach', 'diagnosis', 'sex']
+  const rec = ['age', 'asa', 'bmi', 'opTime', 'ebl', 'los']
+  const missingReq = req.filter(k => op[k] === undefined || op[k] === null || op[k] === '')
+  const missingRec = rec.filter(k => op[k] === undefined || op[k] === null || op[k] === '')
+  const fuPending = !op.followUpComplete && op.opDate && (Date.now() - new Date(op.opDate).getTime()) > 30 * 864e5
+  return { missingReq, missingRec, fuPending, ok: missingReq.length === 0 }
+}
+
+const Ctx = createContext(null)
+export const useDB = () => useContext(Ctx)
+
+export function useDBProvider() {
+  const [db, setDb] = useState(null)
+  const timer = useRef(null)
+  const [saveState, setSaveState] = useState('saved')
+  const [phase, setPhase] = useState('loading') // loading | setup | kit | locked | open
+  const [lockReason, setLockReason] = useState('')
+  const [kit, setKit] = useState(null) // { rk, reason } shown once after setup / migration
+  const [legacyInfo, setLegacyInfo] = useState(null)
+  const dbRef = useRef(null)
+  dbRef.current = db
+  const dekRef = useRef(null), keysRef = useRef(null), actionsRef = useRef(null)
+  const pendingRef = useRef(null)
+  const devRef = useRef({ id: 'dev', name: 'This device' }), snapRef = useRef(null)
+  const [device, setDevice] = useState(null)
+  const loaded = data => { snapRef.current = snapshot(data); setDb(data) }
+
+  useEffect(() => { (async () => {
+    try {
+      let dv = await idbGet('device')
+      if (!dv) {
+        const ua = navigator.userAgent, kind = /iPad|Macintosh.*Mobile|Macintosh(?=.*Safari)(?!.*Chrome)/.test(ua) && navigator.maxTouchPoints > 1 ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows PC' : 'Device'
+        dv = { id: Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join(''), name: kind, lastOut: null, lastIn: null }
+        await idbPut('device', dv)
+      }
+      devRef.current = dv; setDevice(dv)
+      try { navigator.storage?.persist?.() } catch { }
+      const env = await idbGet(ENC_KEY)
+      if (isSealed(env)) { setPhase('locked'); return }
+      const old = await legacyPlaintext()
+      setLegacyInfo(old ? { operations: (old.operations || []).length, patients: (old.patients || []).length } : null)
+      setPhase('setup')
+    } catch (e) { setLegacyInfo({ error: String(e.message || e) }); setPhase('setup') }
+  })() }, [])
+
+  const persist = useCallback(async next => {
+    if (!dekRef.current) return
+    const env = await seal2(dekRef.current, keysRef.current, next)
+    await idbPut(ENC_KEY, env)
+  }, [])
+  const flush = useCallback(async () => { clearTimeout(timer.current); if (pendingRef.current) { const n = pendingRef.current; pendingRef.current = null; await persist(n); setSaveState('saved') } }, [persist])
+
+  const commit = useCallback((fn) => {
+    setDb(prev => {
+      const next = fn(structuredClone(prev))
+      if (next && next !== prev) snapRef.current = stampChanges(next, snapRef.current || snapshot(prev), devRef.current.id)
+      setSaveState('saving')
+      pendingRef.current = next
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => flush(), 300)
+      return next
+    })
+  }, [flush])
+
+  // ── security actions ──
+  const audit = (d, summary) => d.audit.unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'security', entityId: '-', summary })
+  const security = useMemo(() => ({
+    // first run: profile + passphrase → new data key, wrapped by passphrase and by a fresh recovery key
+    async setup(pass, profile = {}) {
+      const old = await legacyPlaintext()
+      const data = hydrate(old || emptyDB())
+      const s = data.settings, me = data.surgeons.find(x => x.id === s.currentSurgeonId)
+      if (profile.name) { s.userName = profile.name; if (me) me.name = profile.name }
+      if (profile.unit && me) me.unit = profile.unit
+      if (profile.email) s.userEmail = profile.email
+      if (profile.role) s.currentRole = profile.role
+      if (profile.institution) s.institution = profile.institution
+      if (profile.siteCode) s.siteCode = profile.siteCode
+      if (profile.backupRemindDays !== undefined) s.backupRemindDays = profile.backupRemindDays
+      const dek = await newDEK(), rk = newRecoveryKey()
+      keysRef.current = { pass: await wrapDEK(dek, pass, KDF_ITER), recovery: await wrapDEK(dek, normRecoveryKey(rk), RK_ITER), u: new Date().toISOString() }
+      dekRef.current = dek
+      s.recoveryKitAt = new Date().toISOString()
+      audit(data, old ? `Encryption enabled — migrated ${data.operations.length} operations from unencrypted storage; plaintext copy wiped; recovery key issued` : 'Encryption enabled (new database); recovery key issued')
+      await persist(data); await wipePlaintext()
+      loaded(data); setKit({ rk, reason: 'setup' }); setPhase('kit')
+    },
+    async unlock(pass) {
+      const env = await idbGet(ENC_KEY)
+      let r
+      try { r = await openAny(env, pass) } catch { throw new Error('รหัสผ่านไม่ถูกต้อง') }
+      if (r.via === 'recovery') throw new Error('นี่คือ recovery key — ใช้ปุ่ม “ลืมรหัสผ่าน? → ใช้ Recovery key” เพื่อตั้งรหัสผ่านใหม่')
+      const data = hydrate(r.data)
+      if (env.v === 2) { dekRef.current = r.dek; keysRef.current = env.keys; loaded(data); setPhase('open'); return }
+      // v1 (passphrase-derived key) → upgrade to v2 and issue a recovery key
+      const dek = await newDEK(), rk = newRecoveryKey()
+      keysRef.current = { pass: await wrapDEK(dek, pass, KDF_ITER), recovery: await wrapDEK(dek, normRecoveryKey(rk), RK_ITER), u: new Date().toISOString() }; dekRef.current = dek
+      data.settings.recoveryKitAt = new Date().toISOString(); audit(data, 'Storage upgraded to key-wrapping (v2); recovery key issued')
+      await persist(data); loaded(data); setKit({ rk, reason: 'upgrade' }); setPhase('kit')
+    },
+    async recover(rk, newPass) {
+      const env = await idbGet(ENC_KEY)
+      if (env.v !== 2 || !env.keys?.recovery) throw new Error('ฐานข้อมูลนี้ยังไม่มี recovery key (สร้างก่อน v4.1)')
+      let dek
+      try { dek = await unwrapDEK(env.keys.recovery, normRecoveryKey(rk)) } catch { throw new Error('Recovery key ไม่ถูกต้อง') }
+      const data = hydrate(await open2(dek, env))
+      dekRef.current = dek; keysRef.current = { ...env.keys, pass: await wrapDEK(dek, newPass, KDF_ITER), u: new Date().toISOString() }
+      audit(data, 'Passphrase reset with recovery key')
+      await persist(data); loaded(data); setPhase('open')
+    },
+    finishKit(choice) {
+      setKit(null); setPhase('open')
+      if (choice === 'demo') setTimeout(() => actionsRef.current.loadDemo(), 0)
+      if (choice === 'import') location.hash = '#settings'
+    },
+    async lock(reason = 'manual') {
+      if (reason === 'logout' && dbRef.current) { const d = structuredClone(dbRef.current); d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'LOGOUT', entity: 'session', entityId: '-', summary: 'User logged out' }); pendingRef.current = d; dbRef.current = d }
+      await flush()
+      dekRef.current = null; keysRef.current = null
+      setDb(null); setLockReason(reason); setPhase('locked')
+    },
+    async changePassphrase(oldPass, newPass) {
+      await flush()
+      try { await unwrapDEK(keysRef.current.pass, oldPass) } catch { throw new Error('รหัสผ่านเดิมไม่ถูกต้อง') }
+      keysRef.current = { ...keysRef.current, pass: await wrapDEK(dekRef.current, newPass, KDF_ITER), u: new Date().toISOString() }
+      const d = structuredClone(dbRef.current); audit(d, 'Passphrase changed (data key re-wrapped)')
+      await persist(d); loaded(d)
+    },
+    async newRecoveryKit(pass) {
+      await flush()
+      try { await unwrapDEK(keysRef.current.pass, pass) } catch { throw new Error('รหัสผ่านไม่ถูกต้อง') }
+      const rk = newRecoveryKey()
+      keysRef.current = { ...keysRef.current, recovery: await wrapDEK(dekRef.current, normRecoveryKey(rk), RK_ITER), u: new Date().toISOString() }
+      const d = structuredClone(dbRef.current); d.settings.recoveryKitAt = new Date().toISOString(); audit(d, 'New recovery key issued (previous recovery key revoked)')
+      await persist(d); loaded(d); return rk
+    },
+    async wipeEverything() {
+      clearTimeout(timer.current); pendingRef.current = null
+      try { await idbDel(ENC_KEY) } catch { }
+      await wipePlaintext()
+      dekRef.current = null; keysRef.current = null; setDb(null); setLegacyInfo(null); setPhase('setup')
+    },
+    // backup = same envelope (opens with the passphrase OR recovery key in use at backup time)
+    async sealBackup(data) { return seal2(dekRef.current, keysRef.current, data) },
+    async openBackup(env, secret) { try { return (await openAny(env, secret)).data } catch { throw new Error('รหัสผ่าน / recovery key ของไฟล์ backup ไม่ถูกต้อง หรือไฟล์เสียหาย') } },
+    // ── device sync ──
+    async exportSync() {
+      await flush()
+      const d = structuredClone(dbRef.current), dv = devRef.current
+      ;(d.sync.devices ||= {})[dv.id] = { name: dv.name, lastSeen: new Date().toISOString() }
+      const bytes = await gz(syncPayload(d, dv.id, dv.name))
+      const iv = randomBytes(12)
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, dekRef.current, bytes)
+      const env = { format: 'surgdb-sync', v: 1, from: dv.id, fromName: dv.name, created: new Date().toISOString(), n: d.operations.length, keys: keysRef.current, iv: b64(iv), ct: b64(ct) }
+      const nd = { ...dv, lastOut: env.created }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
+      return env
+    },
+    async readSync(env, pass) {
+      if (env?.format !== 'surgdb-sync') throw new Error('ไม่ใช่ไฟล์ Sync ของ Surgical Database')
+      let dek = dekRef.current, same = true
+      try { if (!dek) throw 0; await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, dek, unb64(env.ct)) } catch {
+        same = false
+        if (!pass) { const e = new Error('NEED_PASS'); e.code = 'NEED_PASS'; throw e }
+        try { dek = await unwrapDEK(env.keys.pass, pass) } catch { try { dek = await unwrapDEK(env.keys.recovery, normRecoveryKey(pass)) } catch { throw new Error('รหัสผ่านของเครื่องต้นทางไม่ถูกต้อง') } }
+      }
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, dek, unb64(env.ct))
+      return { payload: await gunz(new Uint8Array(pt)), dek, same }
+    },
+    async importSync(env, pass) {
+      if (env.from === devRef.current.id) throw new Error('ไฟล์นี้สร้างจากเครื่องนี้เอง — ต้องเปิดในอีกเครื่อง')
+      await flush()
+      const { payload, same } = await this.readSync(env, pass)
+      const d = structuredClone(dbRef.current)
+      const rep = mergeSync(d, payload.data, devRef.current.id)
+      ;(d.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
+      let passChanged = false
+      if (same && env.keys?.u && (!keysRef.current.u || env.keys.u > keysRef.current.u)) { keysRef.current = env.keys; passChanged = true; d.settings.recoveryKitAt = payload.data.settings?.recoveryKitAt || d.settings.recoveryKitAt }
+      const f = o => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') || '0'
+      d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary: `Sync from “${env.fromName}” (${env.created.slice(0, 16)}): added ${f(rep.added)}; updated ${f(rep.updated)}; deleted ${f(rep.deleted)}; renumbered ${rep.renumbered}; merged duplicates ${rep.deduped}${passChanged ? '; passphrase/recovery key updated from that device' : ''}` })
+      await persist(d); loaded(d)
+      const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
+      return { ...rep, passChanged, from: env.fromName }
+    },
+    // new device: adopt the other device's data key + data
+    async join(env, pass) {
+      const { payload, dek } = await this.readSync(env, pass)
+      dekRef.current = dek; keysRef.current = env.keys
+      const data = hydrate(payload.data)
+      ;(data.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
+      audit(data, `This device (${devRef.current.name}) joined via sync file from “${env.fromName}”`)
+      await persist(data); await wipePlaintext(); loaded(data); setPhase('open')
+      const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
+    },
+    async renameDevice(name) { const nd = { ...devRef.current, name: name.trim().slice(0, 40) || devRef.current.name }; devRef.current = nd; setDevice(nd); await idbPut('device', nd) },
+  }), [persist, flush, commit])
+
+  // ── auto-lock after inactivity ──
+  const lastAct = useRef(Date.now())
+  useEffect(() => {
+    if (phase !== 'open') return
+    const bump = () => { lastAct.current = Date.now() }
+    const evs = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove']
+    evs.forEach(e => window.addEventListener(e, bump, { passive: true }))
+    const t = setInterval(() => {
+      const min = +(dbRef.current?.settings?.autoLockMin ?? 10)
+      if (min > 0 && Date.now() - lastAct.current > min * 60000) security.lock('auto')
+    }, 10000)
+    return () => { evs.forEach(e => window.removeEventListener(e, bump)); clearInterval(t) }
+  }, [phase, security])
+  useEffect(() => { const f = () => { if (pendingRef.current && dekRef.current) flush() }; window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f) }, [flush])
+
+  const actions = useMemo(() => {
+    const who = d => { const s = d.surgeons.find(x => x.id === d.settings.currentSurgeonId); return s ? `${s.id} ${s.name}` : 'unknown' }
+    const log = (d, action, entity, entityId, summary) => {
+      d.audit.unshift({ ts: new Date().toISOString(), user: who(d), role: d.settings.currentRole, action, entity, entityId, summary })
+      if (d.audit.length > 5000) d.audit.length = 5000
+    }
+    return {
+      upsertPatient(d, p) {
+        let pt = p.id ? d.patients.find(x => x.id === p.id) : (p.hn ? d.patients.find(x => x.hn && x.hn.trim().toUpperCase() === p.hn.trim().toUpperCase()) : null)
+        if (!pt) {
+          d.counters.pt++
+          pt = { id: uid(), studyId: `P-${pad(d.counters.pt, 5)}`, hn: p.hn || '', name: p.name || '', sex: p.sex || '' }
+          d.patients.push(pt)
+        } else Object.assign(pt, { hn: p.hn ?? pt.hn, name: p.name ?? pt.name, sex: p.sex || pt.sex })
+        if (p.fu) pt.fu = { ...(pt.fu || {}), ...p.fu }
+        return pt
+      },
+      saveOperation({ op, patient, complications }) {
+        const cur = dbRef.current
+        const n = cur.counters.op + 1
+        const savedId = op.id || `OP-${(op.opDate || new Date().toISOString()).slice(0, 4)}-${pad(n, 4)}`
+        commit(d => {
+          const pt = actions.upsertPatient(d, patient)
+          const now = new Date().toISOString()
+          let rec = op.id ? d.operations.find(o => o.id === op.id) : null
+          if (rec) {
+            Object.assign(rec, op, { patientId: pt.id, updatedAt: now, updatedBy: who(d) })
+            log(d, 'UPDATE', 'operation', rec.id, `${op.operationName}`)
+          } else {
+            d.counters.op = Math.max(d.counters.op + 1, n)
+            rec = { ...op, id: savedId, patientId: pt.id, createdAt: now, createdBy: who(d), updatedAt: now }
+            d.operations.push(rec)
+            log(d, 'CREATE', 'operation', rec.id, `${op.operationName}`)
+          }
+          const keep = new Set()
+          for (const c of complications) {
+            if (c.id && d.complications.find(x => x.id === c.id)) {
+              Object.assign(d.complications.find(x => x.id === c.id), c, { operationId: rec.id })
+            } else {
+              d.counters.cx++
+              const n = { ...c, id: `CX-${pad(d.counters.cx, 5)}`, operationId: rec.id }
+              d.complications.push(n); c.id = n.id
+              log(d, 'CREATE', 'complication', n.id, `${rec.id} ${c.type} CD ${c.grade}`)
+            }
+            keep.add(c.id)
+          }
+          const removed = d.complications.filter(x => x.operationId === rec.id && !keep.has(x.id))
+          removed.forEach(x => log(d, 'DELETE', 'complication', x.id, `${rec.id} ${x.type}`))
+          d.complications = d.complications.filter(x => x.operationId !== rec.id || keep.has(x.id))
+          return d
+        })
+        return savedId
+      },
+      deleteOperation(id) {
+        commit(d => {
+          const op = d.operations.find(o => o.id === id)
+          d.operations = d.operations.filter(o => o.id !== id)
+          d.complications = d.complications.filter(c => c.operationId !== id)
+          log(d, 'DELETE', 'operation', id, op?.operationName || '')
+          return d
+        })
+      },
+      saveReflection(r) {
+        commit(d => {
+          if (r.id && d.reflections.find(x => x.id === r.id)) { Object.assign(d.reflections.find(x => x.id === r.id), r); log(d, 'UPDATE', 'reflection', r.id, r.operation || '') }
+          else { d.counters.rf++; const n = { ...r, id: `RF-${pad(d.counters.rf, 4)}` }; d.reflections.push(n); log(d, 'CREATE', 'reflection', n.id, r.operation || '') }
+          return d
+        })
+      },
+      deleteReflection(id) { commit(d => { d.reflections = d.reflections.filter(x => x.id !== id); log(d, 'DELETE', 'reflection', id, ''); return d }) },
+      setSelfScore(ym, score, note) { commit(d => { d.selfScores[ym] = { score, note }; return d }) },
+      saveSurgeon(s) {
+        commit(d => {
+          if (s.id && d.surgeons.find(x => x.id === s.id)) Object.assign(d.surgeons.find(x => x.id === s.id), s)
+          else { d.counters.sg++; d.surgeons.push({ active: true, ...s, id: `S-${pad(d.counters.sg, 3)}` }) }
+          log(d, s.id ? 'UPDATE' : 'CREATE', 'surgeon', s.id || 'new', s.name); return d
+        })
+      },
+      setSettings(patch) { commit(d => { d.settings = { ...d.settings, ...patch }; return d }) },
+      setCatalog(cat) { commit(d => { d.catalog = cat; log(d, 'UPDATE', 'catalog', '-', `${cat.length} items`); return d }) },
+      setDraft(k, v) { commit(d => { d.drafts = { ...(d.drafts || {}) }; if (v === null) delete d.drafts[k]; else d.drafts[k] = v; return d }) },
+      replaceAll(newDb, note = 'restore') { commit(() => { const d = hydrate(newDb); d.audit = d.audit || []; log(d, 'IMPORT', 'database', '-', note); return d }) },
+      loadDemo() { commit(d => { mergeImport(d, demoRecords(d.settings.currentSurgeonId), actions.upsertPatient); log(d, 'IMPORT', 'database', '-', 'Loaded demo dataset (40 synthetic operations, HN DEMO-xxxx)'); return d }) },
+      removeDemo() { commit(d => { const ids = new Set(d.operations.filter(o => o.source === 'DEMO').map(o => o.id)); d.operations = d.operations.filter(o => !ids.has(o.id)); d.complications = d.complications.filter(c => !ids.has(c.operationId)); const used = new Set(d.operations.map(o => o.patientId)); d.patients = d.patients.filter(p => !/^DEMO-/.test(p.hn) || used.has(p.id)); log(d, 'DELETE', 'database', '-', `Removed demo dataset (${ids.size} operations)`); return d }) },
+      mutate(fn, auditNote) { commit(d => { fn(d); if (auditNote) log(d, 'IMPORT', 'database', '-', auditNote); return d }) },
+      saveFollowUp(patientId, fu, opId, oncPatch) {
+        commit(d => {
+          const pt = d.patients.find(x => x.id === patientId); if (pt) pt.fu = { ...(pt.fu || {}), ...fu, updatedAt: new Date().toISOString() }
+          const op = d.operations.find(x => x.id === opId); if (op && oncPatch) op.onc = { ...(op.onc || {}), ...oncPatch }
+          log(d, 'UPDATE', 'follow-up', opId || patientId, `vital=${fu.vital || ''} last_fu=${fu.last_fu_date || ''}${oncPatch?.rec_status ? ' rec=' + oncPatch.rec_status : ''}`)
+          return d
+        })
+      },
+      addCause(name) {
+        const n = (name || '').trim(); if (!n) return
+        commit(d => { const cur = d.settings.customCauses || []; if (!cur.some(x => x.toLowerCase() === n.toLowerCase())) { d.settings.customCauses = [...cur, n]; log(d, 'CREATE', 'complication cause', '-', n) } return d })
+      },
+      removeCause(name) { commit(d => { d.settings.customCauses = (d.settings.customCauses || []).filter(x => x !== name); log(d, 'DELETE', 'complication cause', '-', name); return d }) },
+      logEvent(action, entity, summary) { commit(d => { log(d, action, entity, '-', summary); return d }) },
+      markBackup() { commit(d => { d.settings.lastBackupAt = new Date().toISOString(); return d }) },
+    }
+  }, [commit])
+  actionsRef.current = actions
+
+  return { db, actions, saveState, Ctx, phase, security, legacyInfo, kit, lockReason, device }
+}
+export { Ctx }
