@@ -4,7 +4,7 @@
 // OAuth 2.0 implicit (token) flow without third-party scripts: popup on desktop, full-page redirect on iOS home-screen apps.
 // Token = short-lived (≈1 h), scope drive.appdata only (the app's hidden folder — cannot see the user's other Drive files).
 
-export const DEFAULT_CLIENT_ID = '' // filled in at build time for a deployment; can be overridden in the Sync page
+export const DEFAULT_CLIENT_ID = '1061467738645-hk6iovn99gp680gsrnfhcok9osamlnkd.apps.googleusercontent.com' // public OAuth client ID (not a secret)
 export const SCOPE = 'https://www.googleapis.com/auth/drive.appdata'
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3'
 const TK = 'surgdb-gd-token', ST = 'surgdb-gd-state', INTENT = 'surgdb-gd-intent'
