@@ -15,7 +15,7 @@ function DriveCard({ security, device }) {
   if (!GD.canUseDrive()) return (
     <Card title={<span className="flex items-center gap-2"><Cloud size={16} /> Sync อัตโนมัติผ่าน Google Drive</span>}>
       <p className="text-sm text-slate-600">ใช้ได้เมื่อเปิดแอปผ่านลิงก์เว็บ (https) — ตอนนี้เปิดจากไฟล์ในเครื่อง</p>
-      <p className="mt-1 text-sm">เปิด <a className="font-mono text-brand-700 underline" href={url}>{url}</a> แล้วใช้ “เพิ่มเครื่องนี้” ด้วยไฟล์ Sync จากหน้านี้ (ข้อ 1 ด้านล่าง)</p>
+      <p className="mt-1 text-sm">เปิด <a className="font-mono text-brand-700 underline" href={url}>{url}</a> แล้วเลือก “เข้าสู่ระบบ” ด้วยไฟล์ Sync จากหน้านี้ (ข้อ 1 ด้านล่าง)</p>
     </Card>)
   const connect = async () => {
     setErr(''); setBusy(true)
@@ -28,7 +28,7 @@ function DriveCard({ security, device }) {
       subtitle="แก้ไขเครื่องไหน อีกเครื่องได้ข้อมูลภายใน ~1 นาที · เก็บในโฟลเดอร์ซ่อนของแอปใน Drive ของคุณ · เข้ารหัสก่อนส่ง — Google อ่านไม่ได้">
       {!on && <>
         <button className="btn-primary w-full justify-center !py-3 text-base" disabled={busy || !cid.trim()} onClick={connect}>{busy ? <Loader2 className="animate-spin" size={18} /> : <Cloud size={18} />} เชื่อม Google Drive</button>
-        <p className="mt-2 text-xs text-slate-500">ทำบนทุกเครื่อง ด้วยบัญชี Google เดียวกัน · เครื่องใหม่ที่ยังไม่มีข้อมูล ให้ใช้ “เพิ่มเครื่องนี้ → ดึงจาก Google Drive” ที่หน้าแรกแทน</p>
+        <p className="mt-2 text-xs text-slate-500">ทำบนทุกเครื่อง ด้วยบัญชี Google เดียวกัน · เครื่องใหม่ที่ยังไม่มีข้อมูล ให้เลือก “เข้าสู่ระบบ → ดึงจาก Google Drive” ที่หน้าแรกแทน</p>
       </>}
       {on && s && <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
@@ -62,7 +62,7 @@ export async function shareOrDownload(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); return 'downloaded'
 }
 
-export default function SyncPage() {
+export default function SyncPage({ embedded }) {
   const { db, security, device } = useDB()
   const ref = useRef()
   const [busy, setBusy] = useState(''), [msg, setMsg] = useState(''), [err, setErr] = useState(''), [rep, setRep] = useState(null)
@@ -75,7 +75,7 @@ export default function SyncPage() {
     try {
       const env = await security.exportSync()
       const r = await shareOrDownload(new Blob([JSON.stringify(env)], { type: 'application/json' }), fname(device.name))
-      setMsg(r === 'shared' ? 'ส่งไฟล์แล้ว — เปิดไฟล์นี้ในอีกเครื่อง (หน้า Sync → รับข้อมูล)' : r === 'cancel' ? '' : 'บันทึกไฟล์แล้ว — ส่งไฟล์ให้อีกเครื่อง (AirDrop / Files / USB) แล้วเปิดในหน้า Sync ของเครื่องนั้น')
+      setMsg(r === 'shared' ? 'ส่งไฟล์แล้ว — เปิดไฟล์นี้ในอีกเครื่อง (Settings → Sync → รับข้อมูล)' : r === 'cancel' ? '' : 'บันทึกไฟล์แล้ว — ส่งไฟล์ให้อีกเครื่อง (AirDrop / Files / USB) แล้วเปิดใน Settings → Sync ของเครื่องนั้น')
     } catch (x) { setErr(String(x.message || x)) } finally { setBusy('') }
   }
   const receive = async (env, pw) => {
@@ -93,7 +93,8 @@ export default function SyncPage() {
 
   return (
     <div className="space-y-4">
-      <div><h1 className="text-2xl font-bold">Sync ระหว่างเครื่อง</h1><p className="text-sm text-slate-500">รวมข้อมูลระหว่าง iPad / iPhone / คอมพิวเตอร์ของคุณ ผ่านไฟล์ที่เข้ารหัส — ไม่ผ่าน server ใดๆ</p></div>
+      {!embedded && <div><h1 className="text-2xl font-bold">Sync ระหว่างเครื่อง</h1></div>}
+      <p className="text-sm text-slate-500">รวมข้อมูลระหว่าง iPad / iPhone / คอมพิวเตอร์ของคุณ — ข้อมูลเข้ารหัสก่อนออกจากเครื่องเสมอ</p>
 
       <DriveCard security={security} device={device} />
       <h2 className="pt-2 text-sm font-semibold text-slate-500">หรือ sync ด้วยไฟล์ (ไม่ต้องใช้ internet — AirDrop / USB)</h2>
@@ -137,7 +138,7 @@ export default function SyncPage() {
         </Card>
         <Card title="เครื่องอื่นที่เคย sync">
           {others.length ? <ul className="space-y-2">{others.map(([id, v]) => { const I = icon(v.name); return <li key={id} className="flex items-center gap-2 text-sm"><I size={18} className="text-slate-400" /> <span className="font-medium">{v.name}</span><span className="text-xs text-slate-500">ข้อมูลล่าสุด {ago(v.lastSeen)}</span></li> })}</ul>
-            : <p className="text-sm text-slate-500">ยังไม่มี — เพิ่มเครื่องใหม่: เปิดแอปบนเครื่องนั้น → หน้าแรกเลือก <b>“มีข้อมูลบนเครื่องอื่นแล้ว? เพิ่มเครื่องนี้”</b> → เลือกไฟล์ Sync จากเครื่องนี้ + ใส่รหัสผ่านเดียวกัน</p>}
+            : <p className="text-sm text-slate-500">ยังไม่มี — เพิ่มเครื่องใหม่: เปิดแอปบนเครื่องนั้น → หน้าแรกเลือก <b>“เข้าสู่ระบบ”</b> → ดึงจาก Google Drive หรือเลือกไฟล์ Sync จากเครื่องนี้ + ใส่รหัสผ่านเดียวกัน</p>}
         </Card>
       </div>
 

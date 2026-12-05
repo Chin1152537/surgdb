@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { DICT_OPERATIONS, DICT_COMPLICATIONS, SUBSPECIALTIES, SEX, ASA, APPROACHES, URGENCY, YESNO, CD_GRADES, CD_RANK, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, ANESTHESIA, SPECIALTY_FIELDS } from './constants'
+import { DICT_OPERATIONS, DICT_COMPLICATIONS, SUBSPECIALTIES, SEX, ASA, APPROACHES, URGENCY, YESNO, CD_GRADES, CD_RANK, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, ANESTHESIA, SPECIALTY_FIELDS, CM_CODES } from './constants'
 
 const b = v => (v === true ? 1 : v === false ? 0 : null)
 const d = s => (s ? new Date(s + 'T00:00:00Z') : null)
@@ -16,6 +16,9 @@ export function operationRow(o, ctx) {
     Operation_Date: d(o.opDate),
     Year: o.year, Month: o.month,
     Age: n(o.age), Sex: o.sex || null, ASA: o.asa || null, BMI: n(o.bmi),
+    Comorbidities: o.comorbidities?.length ? o.comorbidities.join('; ') : null,
+    Comorbidity_count: o.comorbidities?.length ? (o.comorbidities.includes('None') ? 0 : o.comorbidities.length) : null,
+    ...Object.fromEntries(CM_CODES.map(c => [`Cm_${c}`, o.comorbidities?.length ? (o.comorbidities.includes(c) ? 1 : 0) : null])),
     Diagnosis: o.diagnosis || null, Pathology: o.pathology || null,
     Operation_Name: o.operationName || null,
     Procedure_Group: (o.procedureIds || []).map(id => ctx.catalogById[id]?.name).filter(Boolean).join('; ') || null,

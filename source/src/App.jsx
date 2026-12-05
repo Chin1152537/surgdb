@@ -13,7 +13,6 @@ import ScanReport from './pages/ScanReport'
 import ExportPage from './pages/ExportPage'
 import Settings from './pages/Settings'
 import LockScreen from './components/LockScreen'
-import SyncPage from './pages/SyncPage'
 import * as Drive from './lib/driveEngine'
 import { getToken, silentRedirect, canUseDrive, peekIntent, takeIntent } from './lib/gdrive'
 import DriveBadge from './components/DriveBadge'
@@ -27,7 +26,6 @@ const NAV = [
   ['scan', 'Scan Documents', ScanText],
   ['competency', 'Competency & Log', Trophy],
   ['export', 'Export Data', Download],
-  ['sync', 'Sync ระหว่างเครื่อง', ArrowLeftRight],
   ['settings', 'Settings & Users', Cog],
 ]
 // What each role may open (prototype RBAC — enforced server-side in production)
@@ -82,8 +80,8 @@ export default function App() {
   else if (p === 'oncology') body = <Oncology />
   else if (p === 'scan') body = <ScanReport />
   else if (p === 'export') body = <ExportPage />
-  else if (p === 'sync') body = <SyncPage />
-  else body = <Settings />
+  else if (p === 'sync') { setTimeout(() => go('settings/sync')); body = null }
+  else body = <Settings tab={p === 'settings' ? param : ''} />
 
   return (
     <Ctx.Provider value={ctx}>
@@ -106,7 +104,7 @@ export default function App() {
           <div className="space-y-2 border-t border-ink-700 px-5 py-4 text-xs">
             <div className="text-slate-400">ผู้ใช้: <span className="text-slate-200">{me?.name}</span></div>
             <div className="text-slate-400">Role: <span className="text-slate-200">{role}</span></div>
-            <DriveBadge onClick={() => go('sync')} />
+            <DriveBadge onClick={() => go('settings/sync')} />
             <button onClick={logout} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-ink-700 px-2 py-1.5 text-slate-200 hover:border-rose-400 hover:bg-rose-500/10 hover:text-rose-200"><LogOut size={13} /> ออกจากระบบ (Log out)</button>
             <div className="text-[11px] text-slate-500">ล็อกอัตโนมัติเมื่อไม่ใช้งาน {db.settings.autoLockMin ? `${db.settings.autoLockMin} นาที` : '— ปิด'}</div>
             <div className="flex items-center gap-1 text-slate-400">{saveState === 'saved' ? <><CheckCircle2 size={13} className="text-brand-500" /> บันทึกแล้ว (เข้ารหัส)</> : <><Loader2 size={13} className="animate-spin" /> กำลังบันทึก…</>}</div>

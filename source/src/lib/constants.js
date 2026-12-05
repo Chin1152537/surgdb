@@ -9,6 +9,26 @@ export const URGENCY = ['Elective', 'Urgent', 'Emergency']
 export const APPROACHES = ['Open', 'Laparoscopic', 'Robotic', 'Endoscopic', 'Hybrid', 'Other']
 export const ANESTHESIA = ['GA', 'RA', 'SA', 'LA', 'MAC', 'Sedation', 'Other']
 export const SURGEON_ROLES = ['Primary', 'Assistant', 'Observer']
+// Underlying diseases (multi-select). [code, label]. 'None' = confirmed no comorbidity (≠ missing/empty)
+export const COMORBIDITIES = [
+  ['DM', 'Diabetes mellitus'], ['HT', 'Hypertension'], ['DLP', 'Dyslipidemia'], ['CAD', 'Coronary artery disease'], ['CHF', 'Heart failure'],
+  ['AF', 'Atrial fibrillation / arrhythmia'], ['CVA', 'Stroke / CVA'], ['PAD', 'Peripheral arterial disease'], ['CKD', 'CKD (non-dialysis)'], ['ESRD', 'ESRD on dialysis'],
+  ['COPD', 'COPD'], ['Asthma', 'Asthma'], ['Cirrhosis', 'Cirrhosis / chronic liver disease'], ['Hepatitis', 'Chronic HBV / HCV'], ['HIV', 'HIV'],
+  ['Malignancy', 'Other active malignancy'], ['Immunosuppression', 'Immunosuppression / chronic steroid'], ['Thyroid', 'Thyroid disease'], ['Dementia', 'Dementia'],
+  ['Smoking', 'Current smoker'], ['Anticoagulant', 'Anticoagulant / antiplatelet use'],
+]
+export const CM_CODES = COMORBIDITIES.map(c => c[0])
+// free-text → codes (import / paste): "DM, HT, CKD3" → ['DM','HT','CKD']
+const CM_SYN = [[/\bdm\b|diabet|เบาหวาน|t2dm|niddm/i, 'DM'], [/\bht\b|\bhtn\b|hypertens|ความดัน/i, 'HT'], [/dlp|dyslipid|hyperlipid|ไขมัน/i, 'DLP'], [/\bcad\b|\bihd\b|coronary|ischemic heart|\bmi\b|หัวใจขาดเลือด/i, 'CAD'], [/chf|heart failure|hfref|hfpef|หัวใจล้มเหลว/i, 'CHF'], [/\baf\b|atrial fib|arrhythm/i, 'AF'], [/cva|stroke|อัมพ/i, 'CVA'], [/\bpad\b|peripheral arter/i, 'PAD'], [/esrd|dialysis|hd\b|capd|ฟอกไต/i, 'ESRD'], [/ckd|chronic kidney|ไตเรื้อรัง|\bcrf\b/i, 'CKD'], [/copd|emphysema/i, 'COPD'], [/asthma|หอบหืด/i, 'Asthma'], [/cirrho|chronic liver|ตับแข็ง/i, 'Cirrhosis'], [/hbv|hcv|hepatitis b|hepatitis c|ไวรัสตับ/i, 'Hepatitis'], [/\bhiv\b/i, 'HIV'], [/thyroid|ไทรอยด์|graves/i, 'Thyroid'], [/dementia|alzheimer|สมองเสื่อม/i, 'Dementia'], [/smok|บุหรี่/i, 'Smoking'], [/warfarin|doac|anticoag|aspirin|clopidogrel|antiplatelet/i, 'Anticoagulant'], [/steroid|immunosupp|transplant/i, 'Immunosuppression']]
+export function parseComorbidities(text) {
+  const t = String(text || '').trim(); if (!t) return []
+  if (/^(none|no|nil|ไม่มี|-|no ud|no u\/d)$/i.test(t)) return ['None']
+  const out = new Set()
+  for (const part of t.split(/[,;/+\n]|\band\b|และ/)) { const p = part.trim(); if (!p) continue; const hit = CM_SYN.find(([re]) => re.test(p)); out.add(hit ? hit[1] : p) }
+  if (out.has('ESRD')) out.delete('CKD')
+  return [...out]
+}
+export const cmLabel = c => COMORBIDITIES.find(x => x[0] === c)?.[1] || c
 export const WOUND_CLASS = ['Clean', 'Clean-contaminated', 'Contaminated', 'Dirty']
 export const YESNO = ['Yes', 'No']
 export const CD_GRADES = ['I', 'II', 'IIIa', 'IIIb', 'IVa', 'IVb', 'V']
@@ -179,6 +199,9 @@ export const DICT_OPERATIONS = [
   ['Sex', 'Sex', 'Categorical', 'Male / Female', '', ''],
   ['ASA', 'ASA physical status', 'Categorical', 'I–VI', '', 'American Society of Anesthesiologists classification'],
   ['BMI', 'Body mass index', 'Numeric', '', 'kg/m²', ''],
+  ['Comorbidities', 'Underlying diseases at time of operation', 'Multi-select (text)', 'Codes separated by “; ” — see Cm_* columns', '', '“None” = confirmed no comorbidity; blank = not recorded'],
+  ['Comorbidity_count', 'Number of recorded comorbidities', 'Integer', '0–', '', '0 = None; blank = not recorded'],
+  ...[['DM', 'Diabetes mellitus'], ['HT', 'Hypertension'], ['DLP', 'Dyslipidemia'], ['CAD', 'Coronary artery disease'], ['CHF', 'Heart failure'], ['AF', 'Atrial fibrillation / arrhythmia'], ['CVA', 'Stroke / CVA'], ['PAD', 'Peripheral arterial disease'], ['CKD', 'CKD (non-dialysis)'], ['ESRD', 'ESRD on dialysis'], ['COPD', 'COPD'], ['Asthma', 'Asthma'], ['Cirrhosis', 'Cirrhosis / chronic liver disease'], ['Hepatitis', 'Chronic HBV / HCV'], ['HIV', 'HIV'], ['Malignancy', 'Other active malignancy'], ['Immunosuppression', 'Immunosuppression / chronic steroid'], ['Thyroid', 'Thyroid disease'], ['Dementia', 'Dementia'], ['Smoking', 'Current smoker'], ['Anticoagulant', 'Anticoagulant / antiplatelet use']].map(([c, l]) => [`Cm_${c}`, `Comorbidity: ${l}`, 'Binary', '1 = Yes, 0 = No', '', 'Blank when comorbidities not recorded']),
   ['Diagnosis', 'Preoperative diagnosis', 'String', 'Free text', '', ''],
   ['Pathology', 'Final pathology', 'String', 'Free text', '', ''],
   ['Operation_Name', 'Operation performed', 'String', 'Free text', '', 'As recorded by surgeon'],

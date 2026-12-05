@@ -3,6 +3,7 @@ import { Check, ChevronLeft, ChevronRight, Plus, Trash2, Save, AlertTriangle, In
 import { useDB, maxGrade, completeness } from '../lib/store'
 import { guessStoma, getCauses } from '../lib/constants'
 import { WOUND_CLASS } from '../lib/constants'
+import ComorbidityPicker from '../components/ComorbidityPicker'
 import { SUBSPECIALTIES, SEX, ASA, URGENCY, APPROACHES, ANESTHESIA, SURGEON_ROLES, CD_GRADES, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, SPECIALTY_FIELDS, matchCatalog } from '../lib/constants'
 import { Card, Field, Select, YesNo, CDBadge } from '../components/ui'
 import { CANCER_TYPES, isCancerSuspect, guessCancerType, guessResected } from '../lib/oncology'
@@ -16,7 +17,7 @@ export const blankOp = me => ({
   surgeons: [{ surgeonId: me?.id || 'S-001', role: 'Primary' }],
   opTime: '', ebl: '', transfusion: null, intraopComplication: '', conversion: null, drain: null,
   reoperation: false, dischargeDate: '', los: '', readmission30d: false, mortality30d: false, icu: null,
-  followUpComplete: false, notes: '', lessonLearned: '', specialty: {},
+  followUpComplete: false, notes: '', lessonLearned: '', specialty: {}, comorbidities: [],
 })
 
 export default function OperationForm({ editId }) {
@@ -34,6 +35,7 @@ export default function OperationForm({ editId }) {
   const [state, setState] = useState(init)
   const [step, setStep] = useState(0)
   const [errors, setErrors] = useState({})
+  const [cmPrior, setCmPrior] = useState(false)
   const [savedMsg, setSavedMsg] = useState(state.restored ? 'กู้คืน draft ที่ยังไม่ได้บันทึก' : '')
   const { op, patient, cxs } = state
   const onc = op.onc || {}
@@ -139,7 +141,7 @@ export default function OperationForm({ editId }) {
         <Card>
           {step === 0 && (
             <div className="grid gap-4 md:grid-cols-3">
-              <Field label="HN / Patient ID *" error={err('hn')} hint="Identifier เก็บแยกจาก research dataset"><input className="inp font-mono" value={patient.hn} onChange={e => setPt({ hn: e.target.value })} onBlur={() => { if (knownPt && !patient.name) { setPt({ name: knownPt.name, fu: structuredClone(knownPt.fu || {}) }); if (!op.sex) setOp({ sex: knownPt.sex }) } }} /></Field>
+              <Field label="HN / Patient ID *" error={err('hn')} hint="Identifier เก็บแยกจาก research dataset"><input className="inp font-mono" value={patient.hn} onChange={e => setPt({ hn: e.target.value })} onBlur={() => { if (knownPt) { if (!patient.name) setPt({ name: knownPt.name, fu: structuredClone(knownPt.fu || {}) }); if (!op.sex) setOp({ sex: knownPt.sex }); const prev = [...db.operations].filter(o => o.patientId === knownPt.id && o.id !== editId && o.comorbidities?.length).sort((a, b) => (a.opDate < b.opDate ? 1 : -1))[0]; if (prev && !(op.comorbidities || []).length) { setOp({ comorbidities: [...prev.comorbidities] }); setCmPrior(true) } } }} /></Field>
               <Field label="ชื่อ-นามสกุล"><input className="inp" value={patient.name} onChange={e => setPt({ name: e.target.value })} /></Field>
               <Field label="Sex *" error={err('sex')}><Select value={op.sex} onChange={v => setOp({ sex: v })} options={SEX} /></Field>
               {knownPt && <div className="flex items-start gap-2 rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800 md:col-span-3"><UserCheck size={16} className="mt-0.5" /> ผู้ป่วยเดิม ({knownPt.studyId}) — มี {priorOps.length} operation ก่อนหน้า: {priorOps.slice(0, 3).map(o => `${o.opDate} ${o.operationName}`).join(' · ')}</div>}
@@ -151,6 +153,10 @@ export default function OperationForm({ editId }) {
               <BmiCalc onCalc={bmi => setOp({ bmi })} />
               <Field label="Diagnosis *" error={err('diagnosis')} className="md:col-span-3"><input className="inp" list="dx-list" value={op.diagnosis} onChange={e => setOp({ diagnosis: e.target.value })} /></Field>
               <datalist id="dx-list">{dxNames.map(n => <option key={n} value={n} />)}</datalist>
+              <Field label="Underlying disease / โรคประจำตัว (เลือกได้หลายโรค)" className="md:col-span-3">
+                <ComorbidityPicker value={op.comorbidities || []} fromPrior={cmPrior} onChange={v => { setCmPrior(false); setOp({ comorbidities: v }) }}
+                  custom={db.settings.customComorbidities || []} onAddCustom={t => actions.setSettings({ customComorbidities: [...(db.settings.customComorbidities || []), t] })} />
+              </Field>
             </div>
           )}
           {step === 1 && (
@@ -280,6 +286,7 @@ export default function OperationForm({ editId }) {
             <dl className="space-y-2 text-sm">
               <div className="flex justify-between"><dt className="text-slate-500">Patient</dt><dd className="font-mono">{patient.hn || '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Date</dt><dd>{op.opDate}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-slate-500">U/D</dt><dd className="text-right">{(op.comorbidities || []).length ? op.comorbidities.join(', ') : '—'}</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-slate-500">Operation</dt><dd className="text-right">{op.operationName || '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Complications</dt><dd>{cxs.length}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Highest CD</dt><dd><CDBadge grade={mx} /></dd></div>

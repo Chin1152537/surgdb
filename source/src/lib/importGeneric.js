@@ -1,7 +1,7 @@
 // Generic import: any Excel (.xlsx) or CSV → column mapping → normalized records → mergeImport()
 import ExcelJS from 'exceljs'
 import { cellVal, parseMonthYear, resolveDate, categorize, FIELD_MAP, APPROACH_MAP, ANES_MAP, CD_MAP } from './importExcel'
-import { SUBSPECIALTIES, WOUND_CLASS } from './constants'
+import { SUBSPECIALTIES, WOUND_CLASS, parseComorbidities } from './constants'
 
 // ── target fields (group, label, synonyms for auto-mapping; Thai + English) ──
 export const TARGETS = [
@@ -13,6 +13,7 @@ export const TARGETS = [
   { k: 'bmi', g: 'Patient', label: 'BMI', syn: ['bmi'] },
   { k: 'opDate', g: 'Operation', label: 'Operation date', req: true, syn: ['date', 'op date', 'operation date', 'date of operation', 'surgery date', 'วันที่', 'วันผ่าตัด', 'วันที่ผ่าตัด'] },
   { k: 'monthYear', g: 'Operation', label: 'Month/Year (ถ้าไม่มีวันที่จริง)', syn: ['month/year', 'month', 'เดือน', 'เดือน/ปี'] },
+  { k: 'comorbidities', g: 'Patient', label: 'Underlying disease / โรคประจำตัว', syn: ['underlying disease', 'underlying', 'u/d', 'ud', 'comorbidity', 'comorbidities', 'co-morbidity', 'pmh', 'past history', 'โรคประจำตัว'] },
   { k: 'diagnosis', g: 'Operation', label: 'Diagnosis', syn: ['diagnosis', 'dx', 'pre-op diagnosis', 'post-op diagnosis', 'การวินิจฉัย'] },
   { k: 'operationName', g: 'Operation', label: 'Operation name', req: true, syn: ['operation', 'procedure', 'operation name', 'op name', 'การผ่าตัด', 'ชื่อการผ่าตัด', 'หัตถการ'] },
   { k: 'pathology', g: 'Operation', label: 'Pathology', syn: ['pathology', 'patho', 'ผลชิ้นเนื้อ'] },
@@ -141,7 +142,7 @@ export function buildRecords(rows, headerRow, map, opts) {
     const detail = str(g.cxDetail) || (hasCx ? str(g.outcome) : '')
     const op = {
       _ptKey: key, opDate: dr.date, dateEstimated: !!dr.estimated, sex: sexN(g.sex),
-      age: num(g.age), asa: str(g.asa).toUpperCase().replace(/^ASA\s*/, '') || null, bmi: num(g.bmi),
+      age: num(g.age), asa: str(g.asa).toUpperCase().replace(/^ASA\s*/, '') || null, bmi: num(g.bmi), comorbidities: parseComorbidities(g.comorbidities),
       diagnosis: str(g.diagnosis), pathology: blank(g.pathology) ? '' : str(g.pathology),
       subspecialty: subN(g.subspecialty, opts.defaultSub), operationName: str(g.operationName),
       urgency: urgN(g.urgency), approach: apN(g.approach) || guessApproach(str(g.operationName)), anesthesia: ANES_MAP[str(g.anesthesia).toLowerCase()] || str(g.anesthesia),

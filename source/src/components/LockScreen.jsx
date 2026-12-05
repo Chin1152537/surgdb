@@ -77,7 +77,7 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
   const [joinEnv, setJoinEnv] = useState(null), [driveFiles, setDriveFiles] = useState(null), [gcid, setGcid] = useState(GD.DEFAULT_CLIENT_ID), [gBusy, setGBusy] = useState(false)
   const loadDrive = async () => {
     setGBusy(true); setErr('')
-    try { const fs = (await GD.listDeviceFiles()).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1)); if (!fs.length) throw new Error('ยังไม่มีข้อมูลใน Google Drive — เปิด “เชื่อม Google Drive” บนเครื่องเดิมก่อน (เมนู Sync)'); setDriveFiles(fs); const env = await GD.download(fs[0].id); setJoinEnv({ ...env, _via: 'Google Drive', _gfile: fs[0].id }) }
+    try { const fs = (await GD.listDeviceFiles()).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1)); if (!fs.length) throw new Error('ยังไม่มีข้อมูลใน Google Drive — เปิด “เชื่อม Google Drive” บนเครื่องเดิมก่อน (Settings → Sync)'); setDriveFiles(fs); const env = await GD.download(fs[0].id); setJoinEnv({ ...env, _via: 'Google Drive', _gfile: fs[0].id }) }
     catch (e) { setErr(String(e.message || e)) } finally { setGBusy(false) }
   }
   useEffect(() => { if (phase === 'setup' && GD.peekIntent() === 'join' && GD.getToken()) { GD.takeIntent(); setStep('join'); try { setGcid(sessionStorage.getItem('surgdb-gd-cid') || GD.DEFAULT_CLIENT_ID) } catch { } loadDrive() } }, [phase])
@@ -150,7 +150,7 @@ export default function LockScreen({ phase, security, legacyInfo, kit, db, lockR
       </div>}
       {GD.canUseDrive() && <div className="mb-2 text-center text-xs text-slate-400">— หรือใช้ไฟล์จากเครื่องอื่น —</div>}
       <label className="btn-ghost mb-2 w-full cursor-pointer justify-center !py-2.5"><FileUp size={16} /><input type="file" accept=".json,application/json" className="hidden" onChange={async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const env = JSON.parse(await f.text()); if (env.format === 'surgdb-sync') { setJoinEnv(env); setErr('') } else if (env.format === 'surgdb-encrypted') { setJoinEnv({ ...env, _backup: true, fromName: f.name }); setErr('') } else throw 0 } catch { setErr('ไม่ใช่ไฟล์ Sync (.sdsync.json) หรือไฟล์ backup (.sdbx.json)') } }} />{joinEnv && joinEnv._via !== 'Google Drive' ? (joinEnv._backup ? `✓ ไฟล์ backup: ${joinEnv.fromName}` : `✓ ไฟล์ Sync จาก “${joinEnv.fromName}” (${joinEnv.n} operations)`) : 'ไฟล์ Sync (.sdsync.json) หรือ Backup (.sdbx.json)'}</label>
-      <p className="text-[11px] text-slate-500">ไฟล์ Sync: เครื่องเดิม → เมนู Sync → ส่งข้อมูลไปอีกเครื่อง · ไฟล์ Backup: Settings → Backup</p>
+      <p className="text-[11px] text-slate-500">ไฟล์ Sync: เครื่องเดิม → Settings → Sync → ส่งข้อมูลไปอีกเครื่อง · ไฟล์ Backup: Settings → Backup</p>
       {joinEnv && <div className="mt-3"><PassInput autoFocus value={p1} onChange={setP1} placeholder="รหัสผ่านเดิม (หรือ recovery key)" onEnter={doJoin} /></div>}
       {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
       <div className="mt-4 flex gap-2">
