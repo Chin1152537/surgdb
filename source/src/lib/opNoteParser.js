@@ -49,7 +49,9 @@ export function parseOpNote(raw) {
 
   // Template with an "OPERATION:" box (e.g. CNOR operative-note forms): text between the heading and INCISION/CLOSURE TIME
   { const i = L.findIndex(l => /\bOPERATION\s*:/.test(l) && !/date/i.test(l)), j = L.findIndex((l, k) => k > i && /INCISION\s+TIME|CLOSURE\s+TIME|FINDINGS?\s*:/i.test(l))
-    if (i >= 0 && j > i) {
+    const same = i >= 0 ? (L[i].split(/OPERATION\s*:/)[1] || '').trim() : ''
+    if (i >= 0 && (same.match(/[A-Za-z]{3,}/g) || []).length >= 2) push({ key: 'operationName', value: same.slice(0, 200), evidence: ev(L[i]) })
+    else if (i >= 0 && j > i) {
       const LABELS = /\b((PRE|POST)\s*OPERATIVE\s*DIA\w*(\s+\d+)?|SWAB\w*|AND\s+INS\.?|TYPE\s+OF\s+WOUN\w*|BLOOD\s+LOSS.*|CULTURE.*|PATHO.*|TOU?R?NIQUET.*|SPECIMEN.*|Clean(-contaminated)?|Contaminated|Dirty|OK)\b/gi
       const parts = [L[i].split(/OPERATION\s*:/)[1] || '', ...L.slice(i + 1, j)].map(x => x.replace(LABELS, ' ').replace(/[|\[\]{}=_~“”"]+/g, ' ').replace(/\s+/g, ' ').trim()).filter(x => /[a-z]{3,}/i.test(x))
       const KEEP = /^(LN|EL|D[1-4]|LAR|APR|TME|CME|ERCP|IPOM|TAPP|TEP|PPPD|VATS|ALND|SLNB|RHV|IOUS|ICG|GIA|of|to|at|in|on|and|with|or|\d[\d\/.,]*,?)$/i

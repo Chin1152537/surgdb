@@ -33,7 +33,7 @@ export default function ExportPage() {
   const xlsx = async () => {
     setBusy(true)
     try {
-      const wb = await buildWorkbook({ ops, columns: chosen, deidentified, filterText, catalog: db.catalog, causes: getCauses(db), site })
+      const wb = await buildWorkbook({ ops, columns: chosen, deidentified, filterText, catalog: db.catalog, causes: getCauses(db), site, settings: db.settings })
       const buf = await wb.xlsx.writeBuffer()
       download(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${base}.xlsx`)
       actions.logEvent('EXPORT', 'dataset', `xlsx ${ops.length} ops (${deidentified ? 'de-identified' : 'IDENTIFIED'}) ${filterText}`)
@@ -81,12 +81,7 @@ export default function ExportPage() {
                 return <label key={c} className={`flex items-center gap-1.5 text-sm ${dis && c !== 'Operation_ID' ? 'text-slate-300 line-through' : ''}`}><input type="checkbox" disabled={dis} checked={c === 'Operation_ID' || (cols.has(c) && !(idc && deidentified))} onChange={() => toggle(c)} /><span className="font-mono text-xs">{c}</span>{idc && <ShieldAlert size={12} className="text-rose-500" />}</label>
               })}
             </div>
-            <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-slate-600">Specialty-specific variables ({SPEC_KEYS.length})</summary>
-              {Object.entries(SPECIALTY_FIELDS).map(([s, fs]) => (
-                <div key={s} className="mt-2"><div className="flex items-center gap-2 text-xs font-semibold text-slate-500">{s} <button className="text-brand-700 underline" onClick={() => setGroup(fs.map(f => f.key), true)}>all</button><button className="text-brand-700 underline" onClick={() => setGroup(fs.map(f => f.key), false)}>none</button></div>
-                  <div className="grid grid-cols-2 gap-x-4 md:grid-cols-3">{fs.map(f => <label key={f.key} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={cols.has(f.key)} onChange={() => toggle(f.key)} /><span>{f.label}</span></label>)}</div></div>
-              ))}
-            </details>
+            <p className="mt-3 text-xs text-slate-500">ตัวแปรเฉพาะหัตถการ (modules) และ Add-on fields export เป็น sheet แยกต่อ module อัตโนมัติ พร้อม Module Dictionary</p>
           </Card>
         </div>
         <div className="space-y-4">

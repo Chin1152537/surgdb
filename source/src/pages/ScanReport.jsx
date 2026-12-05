@@ -194,7 +194,7 @@ export default function ScanReport() {
   )
 }
 
-function CropModal({ page, onClose, onApply }) {
+export function CropModal({ page, onClose, onApply }) {
   const box = useRef(null)
   const [r, setR] = useState(page.crop || null)
   const [drag, setDrag] = useState(null)

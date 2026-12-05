@@ -4,12 +4,15 @@ import { useDB, maxGrade, completeness } from '../lib/store'
 import { guessStoma, getCauses } from '../lib/constants'
 import { WOUND_CLASS } from '../lib/constants'
 import ComorbidityPicker from '../components/ComorbidityPicker'
+import EntryModeSwitch from '../components/EntryModeSwitch'
+import ModuleFields from '../components/ModuleFields'
+import { getTemplate, applyTemplate, tplKey, templateFrom, TPL_LABEL } from '../lib/templates'
 import { SUBSPECIALTIES, SEX, ASA, URGENCY, APPROACHES, ANESTHESIA, SURGEON_ROLES, CD_GRADES, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, SPECIALTY_FIELDS, matchCatalog } from '../lib/constants'
 import { Card, Field, Select, YesNo, CDBadge } from '../components/ui'
 import { CANCER_TYPES, isCancerSuspect, guessCancerType, guessResected } from '../lib/oncology'
 import { OncologySection, FollowUpSection } from '../components/OncFields'
 
-const BASE_STEPS = ['Patient', 'Operation', 'Operative details', 'Postoperative outcomes', 'Specialty variables']
+const BASE_STEPS = ['Patient', 'Operation', 'Operative details', 'Postoperative outcomes', 'เฉพาะหัตถการ']
 const ONC_STEPS = ['Oncology (pathology, staging, adjuvant)', 'Recurrence & survival']
 export const blankOp = me => ({
   opDate: new Date().toISOString().slice(0, 10), subspecialty: me?.unit || '', operationName: '', diagnosis: '', pathology: '',
@@ -35,7 +38,7 @@ export default function OperationForm({ editId }) {
   const [state, setState] = useState(init)
   const [step, setStep] = useState(0)
   const [errors, setErrors] = useState({})
-  const [cmPrior, setCmPrior] = useState(false)
+  const [cmPrior, setCmPrior] = useState(false), [tplNote, setTplNote] = useState('')
   const [savedMsg, setSavedMsg] = useState(state.restored ? 'กู้คืน draft ที่ยังไม่ได้บันทึก' : '')
   const { op, patient, cxs } = state
   const onc = op.onc || {}
@@ -118,7 +121,8 @@ export default function OperationForm({ editId }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold">{editId ? `แก้ไข ${editId}` : 'New Operation'}</h1>
+          {!editId && <div className="mb-3 max-w-xl"><EntryModeSwitch mode="new" go={go} /></div>}
+          <h1 className="text-2xl font-bold">{editId ? `แก้ไข ${editId}` : 'บันทึกเคสใหม่ — แบบเต็ม'}</h1>
           <p className="text-sm text-slate-500">{savedMsg || 'กรอกทีละขั้น — ระบบ auto-save draft ไว้ในเครื่อง'}</p>
         </div>
         <div className="flex gap-2">
@@ -165,7 +169,9 @@ export default function OperationForm({ editId }) {
               <Field label="Subspecialty *" error={err('subspecialty')}><Select value={op.subspecialty} onChange={v => setOp({ subspecialty: v })} options={SUBSPECIALTIES} /></Field>
               <Field label="Elective / Emergency *" error={err('urgency')}><Select value={op.urgency} onChange={v => setOp({ urgency: v })} options={URGENCY} /></Field>
               <Field label="Operation name *" error={err('operationName')} className="md:col-span-3" hint={procMatches.length ? `Procedure group (auto): ${procMatches.join(' · ')}` : 'พิมพ์แล้วเลือกจากรายการเดิมเพื่อให้ชื่อเป็นมาตรฐาน — ใช้ auto-count ใน Competency'}>
-                <input className="inp" list="op-list" value={op.operationName} onChange={e => setOp({ operationName: e.target.value })} />
+                <input className="inp" list="op-list" value={op.operationName} onChange={e => setOp({ operationName: e.target.value })} onBlur={() => { if (editId) return; const tpl = getTemplate(db, op.operationName); const r = applyTemplate(op, tpl); if (r.applied.length) { setOp(r.op); setErrors(e => { const n = { ...e }; ['operationName', ...r.applied].forEach(k => delete n[k]); return n }); setTplNote(`${tpl._saved ? 'ใช้ template' : `ใช้ค่าจากเคสล่าสุด (${tpl._from})`}: ${r.applied.map(f => `${TPL_LABEL[f]} = ${r.op[f] === true ? 'Yes' : r.op[f] === false ? 'No' : r.op[f]}`).join(' · ')}`) } }} />
+                {tplNote && <p className="mt-1 text-xs text-amber-700">✨ {tplNote} — แก้ได้</p>}
+                {op.operationName?.trim() && <button type="button" className="mt-1 text-xs text-slate-500 underline" onClick={() => { actions.setSettings({ procTemplates: { ...(db.settings.procTemplates || {}), [tplKey(op.operationName)]: { name: op.operationName.trim(), fields: templateFrom(op) } } }); setTplNote('บันทึกเป็น template แล้ว — ครั้งหน้าเลือกหัตถการนี้ ระบบเติม Unit/Urgency/Approach/Anesthesia/Wound/Drain ให้') }}>บันทึกค่าปัจจุบันเป็น template ของหัตถการนี้</button>}
               </Field>
               <datalist id="op-list">{opNames.map(n => <option key={n} value={n} />)}</datalist>
               <div className={`rounded-lg border p-3 md:col-span-3 ${isCancer ? 'border-violet-300 bg-violet-50/60' : 'border-slate-200'}`}>
@@ -257,20 +263,8 @@ export default function OperationForm({ editId }) {
             </div>
           )}
           {step === 4 && (
-            <div>
-              {!op.subspecialty ? <p className="text-sm text-slate-500">เลือก subspecialty ใน step 2 ก่อน</p> : !specOn ? <p className="text-sm text-slate-500">Module ของ {op.subspecialty} ถูกปิดไว้ใน Settings</p> : (
-                <div className="grid gap-4 md:grid-cols-3">
-                  <p className="text-sm text-slate-500 md:col-span-3">ตัวแปรเฉพาะ <b>{op.subspecialty}</b> — optional ทั้งหมด</p>
-                  {op.subspecialty === 'Colorectal' && !op.specialty?.cr_stoma && guessStoma(op.operationName) && <button type="button" className="md:col-span-3 w-fit rounded-lg border border-dashed border-brand-500 px-3 py-1.5 text-left text-sm text-brand-700 hover:bg-brand-50" onClick={() => setOp({ specialty: { ...op.specialty, cr_stoma: guessStoma(op.operationName) } })}>ใช้ Stoma = <b>{guessStoma(op.operationName)}</b> (จากชื่อ operation)?</button>}
-                  {specFields.map(fd => (
-                    <Field key={fd.key} label={fd.label}>
-                      {fd.type === 'select' ? <Select value={op.specialty?.[fd.key]} onChange={v => setOp({ specialty: { ...op.specialty, [fd.key]: v } })} options={fd.options} />
-                        : fd.type === 'yesno' ? <YesNo value={op.specialty?.[fd.key] ?? null} onChange={v => setOp({ specialty: { ...op.specialty, [fd.key]: v } })} />
-                          : <input type={fd.type === 'number' ? 'number' : 'text'} className="inp" value={op.specialty?.[fd.key] ?? ''} onChange={e => setOp({ specialty: { ...op.specialty, [fd.key]: e.target.value } })} />}
-                    </Field>
-                  ))}
-                </div>
-              )}
+            <div className="space-y-5">
+              <ModuleFields op={op} setOp={setOp} settings={db.settings} />
             </div>
           )}
           {step === 5 && isCancer && <OncologySection onc={onc} setOnc={setOnc} op={op} />}

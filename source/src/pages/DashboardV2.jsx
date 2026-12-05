@@ -1,3 +1,4 @@
+import { dueFollowUps } from '../lib/modules'
 import { useMemo, useState } from 'react'
 import { ArrowUpRight, ArrowDownRight, Minus, Bell, Clock, FileWarning, Microscope, Ribbon, DatabaseBackup, Flag, ChevronRight, CheckCircle2, AlertTriangle, LayoutList } from 'lucide-react'
 import { useDB, completeness } from '../lib/store'
@@ -102,7 +103,9 @@ export default function DashboardV2() {
   const oncFuDue = cancer.filter(o => { const fu = o.patient?.fu || {}; return (o.onc.episode || 'Index (primary) operation').startsWith('Index') && fu.vital !== 'Dead' && (!fu.last_fu_date || (Date.now() - new Date(fu.last_fu_date)) / 864e5 > 183) }).length
   const suspects = derived.filter(o => !o.onc?.isCancer && isCancerSuspect(o)).length
   const backupDays = db.settings.lastBackupAt ? Math.floor((Date.now() - new Date(db.settings.lastBackupAt)) / 864e5) : null
+  const fuMod = dueFollowUps(db)
   const inbox = [
+    fuMod.length && { icon: Clock, tone: 'text-sky-600', text: `ติดตามผลเฉพาะหัตถการครบกำหนด (${[...new Set(fuMod.map(x => x.label.split(': ')[1] || x.label))].slice(0, 2).join(', ')})`, n: fuMod.length, to: 'settings/fields' },
     fuPending && { icon: Clock, tone: 'text-amber-600', text: '30-day follow-up ยังไม่ปิด', n: fuPending, to: 'registry/issues' },
     incomplete && { icon: FileWarning, tone: 'text-amber-600', text: 'Record ที่ข้อมูลจำเป็นยังไม่ครบ', n: incomplete, to: 'registry/issues' },
     lnMissing && { icon: Microscope, tone: 'text-amber-600', text: 'Cancer case ยังไม่กรอก lymph node', n: lnMissing, to: 'analytics' },

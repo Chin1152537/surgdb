@@ -31,6 +31,32 @@ export function migrate(d) {
     ;(d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Stoma options split (right/left loop transverse colostomy): re-coded ${renamed}, pre-filled ${filled} from operation name` })
     d.migrations.stoma = true
   }
+  if (!d.migrations.modules1) {
+    // subspecialty variables (op.specialty) → procedure modules (op.mod); originals kept in op.specialty
+    const M = {
+      ugi_procedure: ['ugi', 'procedure'], ugi_indication: ['ugi', 'indication'], ugi_extent: ['ugi', 'extent'], ugi_reconstruction: ['ugi', 'reconstruction'], ugi_perf_size_mm: ['ugi', 'perf_size'], ugi_boey: ['ugi', 'boey'], ugi_hp: ['ugi', 'hp'], ugi_leak: ['ugi', 'leak'], ugi_bmi_preop: ['ugi', 'bmi_preop'],
+      hpb_tumor_size: ['hpb', 'tumor_size'], hpb_hepatectomy: ['hpb', 'hepatectomy', v => (v === 'Wedge / Non-anatomical' ? 'Wedge / non-anatomical' : v)], hpb_vascular_resection: ['hpb', 'vasc_res', v => (v === true ? 'Yes' : v === false ? 'No' : v)], hpb_biliary_recon: ['hpb', 'biliary_recon', v => (v === true ? 'Yes' : v === false ? 'No' : v)],
+      hpb_tokyo_grade: ['lc', 'tokyo', v => ({ I: 'Grade I (mild)', II: 'Grade II (moderate)', III: 'Grade III (severe)', 'N/A': 'Not applicable' })[v]],
+      vs_indication: ['vasc', 'indication', v => (v === 'Infection / Gangrene' ? 'Infection / gangrene' : v)], vs_graft: ['vasc', 'graft'], vs_anastomosis: ['vasc', 'anastomosis'], vs_distal_target: ['vasc', 'target'], vs_patency: ['vasc', 'patency'],
+      tr_mechanism: ['trauma', 'mechanism'], tr_organ: ['trauma', 'organ'], tr_grade: ['trauma', 'grade'], tr_iss: ['trauma', 'iss'], tr_contamination: ['trauma', 'contamination'], tr_dcs: ['trauma', 'dcs', v => (v === true ? 'Yes' : v === false ? 'No' : v)],
+      cr_tumor_location: ['crc', 'location'], cr_resection: ['crc', 'resection', v => (v === 'None' ? undefined : v)], cr_anastomosis: ['crc', 'anast', v => ({ None: 'None (end stoma)', Intracorporeal: undefined, Extracorporeal: undefined })[v] ?? v], cr_leak_test: ['crc', 'leak_test'],
+      gs_appendicitis: ['appy', 'severity', v => ({ Uncomplicated: 'Uncomplicated (inflamed)', Gangrenous: 'Gangrenous', Abscess: 'Perforated – localized abscess', 'Normal appendix': 'Normal appendix' })[v]],
+      gs_gb_pathology: ['lc', 'indication', v => ({ Polyp: 'Gallbladder polyp', Malignancy: 'Other' })[v] ?? v],
+      br_axilla: ['breast', 'axilla'], br_surgery: ['breast', 'procedure', v => ({ 'Breast conserving surgery': 'Breast-conserving surgery', Mastectomy: 'Total / simple mastectomy', 'Mastectomy + reconstruction': 'Total / simple mastectomy', 'Excision biopsy': 'Excision (benign)' })[v]],
+    }
+    let n = 0
+    for (const o of d.operations || []) {
+      const sp = o.specialty || {}; if (!Object.keys(sp).length) continue
+      const mod = { ...(o.mod || {}) }
+      const put = (mid, key, v) => { if (v === undefined || v === null || v === '') return; mod[mid] = { ...(mod[mid] || {}) }; if (mod[mid][key] === undefined) { mod[mid][key] = v; n++ } }
+      for (const [k, v] of Object.entries(sp)) { const m = M[k]; if (m) put(m[0], m[1], m[2] ? m[2](v) : v) }
+      if (sp.cr_stoma) put(/colectomy|sigmoid|hemicolectomy|anterior resection|\blar\b|\bapr\b|hartmann|proctect/i.test(o.operationName || '') ? 'crc' : 'stoma', 'stoma', sp.cr_stoma)
+      if (sp.cr_anastomotic_leak) { put('crc', 'leak', sp.cr_anastomotic_leak === 'No' ? 'No' : 'Yes'); const g = { 'Grade A': 'A – no change in management', 'Grade B': 'B – active intervention, no re-laparotomy', 'Grade C': 'C – re-laparotomy' }[sp.cr_anastomotic_leak]; put('crc', 'leak_grade', g) }
+      if (Object.keys(mod).length) o.mod = mod
+    }
+    ;(d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Procedure modules: copied ${n} subspecialty values into modules (originals kept)` })
+    d.migrations.modules1 = true
+  }
   return d
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { LayoutDashboard, Table2, PlusCircle, BarChart3, Download, Settings as Cog, Trophy, Stethoscope, Ribbon, ScanText, Lock, CheckCircle2, Loader2, ShieldAlert, LogOut, ArrowLeftRight } from 'lucide-react'
+import { LayoutDashboard, Table2, PlusCircle, BarChart3, Download, Settings as Cog, Trophy, Stethoscope, Ribbon, ScanText, Lock, CheckCircle2, Loader2, ShieldAlert, LogOut, ArrowLeftRight, Zap, Plus, RefreshCw } from 'lucide-react'
 import { useDBProvider, Ctx } from './lib/store'
 import { buildDerived } from './lib/stats'
 import Dashboard from './pages/Dashboard'
@@ -14,13 +14,16 @@ import ExportPage from './pages/ExportPage'
 import Settings from './pages/Settings'
 import LockScreen from './components/LockScreen'
 import * as Drive from './lib/driveEngine'
+import QuickEntry from './pages/QuickEntry'
+import { lastMode } from './components/EntryModeSwitch'
+import { checkUpdate } from './lib/version'
 import { getToken, silentRedirect, canUseDrive, peekIntent, takeIntent } from './lib/gdrive'
 import DriveBadge from './components/DriveBadge'
 
 const NAV = [
   ['dashboard', 'Dashboard', LayoutDashboard],
   ['registry', 'Patient Registry', Table2],
-  ['new', 'New Operation', PlusCircle],
+  ['new', 'บันทึกเคสใหม่', PlusCircle],
   ['analytics', 'Analytics', BarChart3],
   ['oncology', 'Oncological Outcomes', Ribbon],
   ['scan', 'Scan Documents', ScanText],
@@ -30,9 +33,9 @@ const NAV = [
 ]
 // What each role may open (prototype RBAC — enforced server-side in production)
 export const ROLE_PAGES = {
-  'Surgeon': ['dashboard', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
-  'Subspecialty Admin': ['dashboard', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
-  'Department Admin': ['dashboard', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
+  'Surgeon': ['dashboard', 'quick', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
+  'Subspecialty Admin': ['dashboard', 'quick', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
+  'Department Admin': ['dashboard', 'quick', 'registry', 'new', 'analytics', 'oncology', 'scan', 'competency', 'export', 'sync', 'settings'],
   'Department Head': ['dashboard', 'registry', 'analytics', 'oncology', 'export', 'sync', 'settings'],
   'Researcher': ['export', 'sync', 'settings'],
 }
@@ -42,6 +45,12 @@ export default function App() {
   const { db, saveState, phase, security, legacyInfo, kit, lockReason } = store
   const [route, setRoute] = useState(() => (location.hash.slice(1) || 'dashboard'))
   const [snooze, setSnooze] = useState(false)
+  const [newVer, setNewVer] = useState(null)
+  useEffect(() => { // newer build deployed? check on start, every 15 min and when the app comes back to the foreground
+    const run = () => checkUpdate().then(v => v && setNewVer(v))
+    run(); const i = setInterval(run, 15 * 60000); const vis = () => document.visibilityState === 'visible' && run()
+    document.addEventListener('visibilitychange', vis); return () => { clearInterval(i); document.removeEventListener('visibilitychange', vis) }
+  }, [])
   useEffect(() => { const f = () => setRoute(location.hash.slice(1) || 'dashboard'); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
   const go = r => { location.hash = r }
   const logout = () => { if (confirm('ออกจากระบบ? ข้อมูลถูกบันทึก (เข้ารหัส) แล้ว — เข้าใช้ใหม่ด้วยรหัสผ่าน')) { location.hash = 'dashboard'; security.lock('logout') } }
@@ -74,6 +83,7 @@ export default function App() {
   else if (p === 'classic') body = <Dashboard />
   else if (p === 'registry') body = <Registry key={param || 'all'} param={param || ''} />
   else if (p === 'new') body = <OperationForm key="new" />
+  else if (p === 'quick') body = <QuickEntry />
   else if (p === 'edit') body = <OperationForm key={param} editId={param} />
   else if (p === 'analytics') body = <Analytics />
   else if (p === 'competency') body = <Competency />
@@ -93,9 +103,9 @@ export default function App() {
           </div>
           <nav className="mt-2 flex-1 space-y-0.5 px-3">
             {NAV.filter(([k]) => allowed.includes(k)).map(([k, label, Icon]) => {
-              const act = p === k || (k === 'new' && p === 'edit')
+              const act = p === k || (k === 'new' && ['edit', 'quick'].includes(p))
               return (
-                <button key={k} onClick={() => go(k)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${act ? 'bg-brand-600 text-white' : 'hover:bg-ink-700 hover:text-white'}`}>
+                <button key={k} onClick={() => go(k === 'new' ? lastMode() : k)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${act ? 'bg-brand-600 text-white' : 'hover:bg-ink-700 hover:text-white'}`}>
                   <Icon size={17} />{label}
                 </button>
               )
@@ -116,14 +126,16 @@ export default function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-ink-900 p-2 md:hidden">
             {NAV.filter(([k]) => allowed.includes(k)).map(([k, label, Icon]) => (
-              <button key={k} onClick={() => go(k)} className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs ${p === k ? 'bg-brand-600 text-white' : 'text-slate-300'}`}><Icon size={14} />{label}</button>
+              <button key={k} onClick={() => go(k === 'new' ? lastMode() : k)} className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs ${p === k || (k === 'new' && p === 'quick') ? 'bg-brand-600 text-white' : 'text-slate-300'}`}><Icon size={14} />{label}</button>
             ))}
             <button onClick={logout} className="ml-auto flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-rose-300"><LogOut size={14} /> Log out</button>
           </div>
           <main className="flex-1 overflow-y-auto">
+            {newVer && <div className="flex flex-wrap items-center justify-center gap-2 bg-sky-600 px-4 py-1.5 text-xs text-white"><RefreshCw size={13} /> มีเวอร์ชันใหม่ (v{newVer.version}) <button className="rounded bg-white px-2 py-0.5 font-semibold text-sky-700" onClick={async () => { await security.flushNow(); location.reload() }}>อัปเดตตอนนี้</button><button className="underline opacity-80" onClick={() => setNewVer(null)}>ภายหลัง</button><span className="opacity-75">· ข้อมูลไม่หาย (ต้องใส่รหัสผ่านอีกครั้ง)</span></div>}
             {demoN > 0 && <div className="flex flex-wrap items-center justify-center gap-2 bg-violet-600 px-4 py-1.5 text-xs text-white">กำลังใช้ข้อมูลตัวอย่าง ({demoN} เคสสมมติ, HN DEMO-xxxx) <button className="rounded bg-white/20 px-2 py-0.5 hover:bg-white/30" onClick={() => confirm('ลบข้อมูลตัวอย่างทั้งหมด? (ข้อมูลจริงที่บันทึกไว้ไม่ถูกลบ)') && store.actions.removeDemo()}>ลบข้อมูลตัวอย่าง</button></div>}
             {remind > 0 && derived.length > demoN && (backupDays === null || backupDays > remind) && !snooze && <div className="flex flex-wrap items-center justify-center gap-2 bg-amber-100 px-4 py-1.5 text-xs text-amber-900">{backupDays === null ? 'ยังไม่เคย backup ข้อมูล' : `ไม่ได้ backup มา ${Math.floor(backupDays)} วัน`} — ถ้าเครื่องเสียหรือ browser ล้างข้อมูล ข้อมูลจะหาย <button className="rounded bg-amber-600 px-2 py-0.5 text-white" onClick={() => go('settings')}>Backup ตอนนี้</button><button className="underline" onClick={() => setSnooze(true)}>ภายหลัง</button></div>}
             <div className="mx-auto max-w-[1400px] p-4 md:p-6">{body}</div>
+            {allowed.includes('quick') && !['quick', 'new', 'edit'].includes(p) && <button onClick={() => go('quick')} className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-brand-600 text-white shadow-lg active:scale-95 md:hidden" aria-label="บันทึกด่วน"><Plus size={28} /></button>}
           </main>
         </div>
       </div>

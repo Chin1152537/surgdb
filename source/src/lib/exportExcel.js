@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs'
+import { MODULES, modulesFor, addonsFor } from './modules'
 import { DICT_OPERATIONS, DICT_COMPLICATIONS, SUBSPECIALTIES, SEX, ASA, APPROACHES, URGENCY, YESNO, CD_GRADES, CD_RANK, CD_DESC, COMPLICATION_CATEGORIES, EVENT_TIMING, ANESTHESIA, SPECIALTY_FIELDS, CM_CODES } from './constants'
 
 const b = v => (v === true ? 1 : v === false ? 0 : null)
@@ -32,7 +33,6 @@ export function operationRow(o, ctx) {
     Reoperation: b(!!o.reoperation), Length_of_Stay: n(o.los), Discharge_Date: d(o.dischargeDate),
     Readmission_30d: b(!!o.readmission30d), Mortality_30d: o.death ? 1 : 0, ICU_Admission: b(o.icu),
     FollowUp_Complete: o.followUpComplete ? 1 : 0,
-    ...Object.fromEntries(Object.values(SPECIALTY_FIELDS).flat().map(f => [f.key, typeof o.specialty?.[f.key] === 'boolean' ? (o.specialty[f.key] ? 1 : 0) : (f.type === 'number' ? n(o.specialty?.[f.key]) : (o.specialty?.[f.key] || null))])),
   }
 }
 export const OP_COLUMNS = Object.keys(operationRow({ surgeons: [], specialty: {} }, { catalogById: {} }))
@@ -73,7 +73,7 @@ function writeTable(ws, rows, cols) {
   cols.forEach((k, i) => { if (/_Date$/.test(k)) ws.getColumn(i + 1).numFmt = 'yyyy-mm-dd' })
 }
 
-export async function buildWorkbook({ ops, columns, deidentified, filterText, catalog, causes, site }) {
+export async function buildWorkbook({ ops, columns, deidentified, filterText, catalog, causes, site, settings = {} }) {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'Surgical Database'; wb.created = new Date()
   const catalogById = Object.fromEntries(catalog.map(c => [c.id, c]))
@@ -141,6 +141,35 @@ export async function buildWorkbook({ ops, columns, deidentified, filterText, ca
   for (let r = 0; r < max; r++) lk.addRow(lists.map(l => l[1][r] ?? null))
   lk.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }; lk.getRow(1).fill = HEAD
 
+  // procedure-specific modules + user add-on fields: one sheet per module (rows = operations the module applies to)
+  const idx = Object.fromEntries(opRows.map(r => [r.Operation_ID, r]))
+  const conv = (f, v) => (v === undefined || v === '' || v === 'Not assessed' ? null : f.type === 'yn' ? (v === 'Yes' ? 1 : v === 'No' ? 0 : null) : v)
+  const base = o => ({ Operation_ID: o.id, Patient_ID: idx[o.id]?.Patient_ID ?? null, Operation_Date: idx[o.id]?.Operation_Date ?? o.opDate, Operation: o.operationName })
+  const mdict = []
+  let sn = 5
+  for (const m of MODULES) {
+    const rows = ops.filter(o => modulesFor(o, settings).some(x => x.id === m.id))
+    if (!rows.length) continue
+    const cols = ['Operation_ID', 'Patient_ID', 'Operation_Date', 'Operation', ...m.fields.map(f => `${m.id}_${f.key}`)]
+    const data = rows.map(o => ({ ...base(o), ...Object.fromEntries(m.fields.map(f => [`${m.id}_${f.key}`, conv(f, o.mod?.[m.id]?.[f.key])])) }))
+    const name = `${String(sn++).padStart(2, '0')}_M_${m.name.replace(/[^A-Za-z]+/g, '_').replace(/_+$/, '').slice(0, 22)}`
+    writeTable(wb.addWorksheet(name), ...withSite(data, cols, site))
+    m.fields.forEach(f => mdict.push([name, `${m.id}_${f.key}`, f.label, f.type === 'yn' ? 'Binary' : f.type === 'select' ? 'Categorical' : f.type === 'number' ? 'Numeric' : f.type === 'date' ? 'Date' : 'Text', f.type === 'yn' ? '1 = Yes, 0 = No' : (f.options || []).join(' | '), f.unit || '', [f.due ? `Follow-up at ${f.due} days` : '', m.ref].filter(Boolean).join(' · ')]))
+  }
+  const afs = (settings.addonFields || []).filter(f => !f.archived)
+  if (afs.length) {
+    const rows = ops.filter(o => addonsFor(o, settings).length || Object.keys(o.addon || {}).length)
+    if (rows.length) {
+      const name = `${String(sn++).padStart(2, '0')}_Addon_Fields`, cols = ['Operation_ID', 'Patient_ID', 'Operation_Date', 'Operation', ...afs.map(f => f.var)]
+      writeTable(wb.addWorksheet(name), ...withSite(rows.map(o => ({ ...base(o), ...Object.fromEntries(afs.map(f => [f.var, conv(f, o.addon?.[f.id])])) })), cols, site))
+      afs.forEach(f => mdict.push([name, f.var, f.label, f.type === 'yn' ? 'Binary' : f.type === 'select' ? 'Categorical' : f.type === 'number' ? 'Numeric' : f.type === 'date' ? 'Date' : 'Text', f.type === 'yn' ? '1 = Yes, 0 = No' : (f.options || []).join(' | '), f.unit || '', ['User-defined add-on', f.due ? `Follow-up at ${f.due} days` : ''].filter(Boolean).join(' · ')]))
+    }
+  }
+  if (mdict.length) {
+    const md = wb.addWorksheet(`${String(sn).padStart(2, '0')}_Module_Dictionary`)
+    md.columns = [['Sheet', 26], ['Variable', 26], ['Label', 40], ['Type', 12], ['Values', 60], ['Unit', 10], ['Notes / reference', 70]].map(([header, width]) => ({ header, width }))
+    mdict.forEach(r => md.addRow(r)); md.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }; md.getRow(1).fill = HEAD
+  }
   return wb
 }
 
