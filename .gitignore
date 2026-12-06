@@ -7,3 +7,6 @@ source/dist/
 *.xlsx
 *.xls
 *.csv
+source/dist-web/
+source/test-results/
+source/playwright-report/

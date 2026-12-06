@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build && SPLIT_OCR=1 vite build",
     "preview": "vite preview",
-    "build:web": "SPLIT_OCR=1 vite build"
+    "build:web": "SPLIT_OCR=1 vite build",
+    "test": "playwright test"
   },
   "keywords": [],
   "author": "",
@@ -25,6 +26,7 @@
     "rollup": "4.40.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.7.1",
     "postcss": "^8.5.34",
