@@ -9,7 +9,7 @@
 3. ในหน้า repo ที่ว่าง คลิกลิงก์ **“uploading an existing file”**
 4. ลาก **ไฟล์ทั้ง 7 ไฟล์ข้างใน** โฟลเดอร์ `SurgicalDB-web` (ไม่ใช่ลากทั้งโฟลเดอร์) → กด **Commit changes**
    `index.html, sw.js, manifest.webmanifest, icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png`
-5. **Settings → Pages** → Source: **Deploy from a branch** → Branch: **main** / **(root)** → **Save**
+5. **Settings → Pages** → Source: **GitHub Actions** (deploy ผ่าน `.github/workflows/deploy.yml` — build + smoke test ก่อนทุกครั้ง ถ้า test ไม่ผ่านจะไม่ deploy)
 6. รอ 1–2 นาที หน้าเดิมจะแสดงลิงก์ `https://<ชื่อผู้ใช้>.github.io/surgdb/`
 
 (ทางเลือก: Cloudflare Pages → Workers & Pages → Create → Pages → **Upload assets** → ลากโฟลเดอร์ `SurgicalDB-web` → Deploy → ได้ลิงก์ `*.pages.dev`)
@@ -31,7 +31,10 @@
 - เปลี่ยนรหัสผ่าน / สร้าง Recovery Kit ใหม่ในเครื่องหนึ่ง → ส่ง sync แล้วอีกเครื่องจะใช้รหัสใหม่ตาม
 
 ## E. อัปเดตเวอร์ชันใหม่
-อัปโหลดไฟล์ชุดใหม่ทับใน repo เดิม (Add file → Upload files → Commit) → เปิดแอปตอนออนไลน์ 1 ครั้ง จะได้เวอร์ชันใหม่ ข้อมูลไม่หาย
+แก้โค้ดใน `source/` แล้ว push → GitHub Actions: build → Playwright smoke test (desktop + iPhone: เปิดทุกหน้า, บันทึกเคส, export, log out/unlock) → **ผ่านทั้งหมดจึง deploy**
+- ดูผลที่ tab **Actions** · ไม่ผ่าน = กากบาทแดง, เว็บยังเป็นเวอร์ชันเดิม, ดาวน์โหลด `playwright-report` (มี screenshot จุดที่พัง)
+- รัน test ในเครื่อง: `cd source && npm ci && npm run build && npx playwright install chromium && npm test`
+- เปิดแอปตอนออนไลน์ 1 ครั้ง จะได้เวอร์ชันใหม่ ข้อมูลไม่หาย
 
 ## F. Sync อัตโนมัติผ่าน Google Drive (v4.3)
 
