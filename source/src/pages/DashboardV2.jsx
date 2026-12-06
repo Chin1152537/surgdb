@@ -1,4 +1,5 @@
 import { dueFollowUps } from '../lib/modules'
+import TodayCases from '../components/TodayCases'
 import { useMemo, useState } from 'react'
 import { ArrowUpRight, ArrowDownRight, Minus, Bell, Clock, FileWarning, Microscope, Ribbon, DatabaseBackup, Flag, ChevronRight, CheckCircle2, AlertTriangle, LayoutList } from 'lucide-react'
 import { useDB, completeness } from '../lib/store'
@@ -181,6 +182,7 @@ export default function DashboardV2() {
         </Tile>
       </div>
 
+      <TodayCases />
       {/* inbox + case mix */}
       <div className="grid gap-3 lg:grid-cols-[1.15fr_1fr]">
         <section className="rounded-2xl bg-white p-4 ring-1 ring-slate-200/70">

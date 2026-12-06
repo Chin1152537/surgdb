@@ -10,20 +10,21 @@ import { ROLE_PAGES } from '../App'
 import ImportWizard from '../components/ImportWizard'
 import SyncPage from './SyncPage'
 import ProcFieldsSettings from '../components/ProcFieldsSettings'
+import CalendarSettings from '../components/CalendarSettings'
 import { buildLabel } from '../lib/version'
 import { RecoveryKitPanel } from '../components/LockScreen'
 
 export default function Settings({ tab = '' }) {
   const { db, actions, derived, role, go } = useDB()
   const isAdmin = ['Department Admin', 'Surgeon', 'Subspecialty Admin'].includes(role)
-  const TABS = [['', 'ทั่วไป'], ['fields', 'ข้อมูลเฉพาะหัตถการ'], ['sync', 'Sync ระหว่างเครื่อง']]
+  const TABS = [['', 'ทั่วไป'], ['fields', 'ข้อมูลเฉพาะหัตถการ'], ['sync', 'Sync & Calendar']]
   const head = (
     <div>
       <h1 className="text-2xl font-bold">Settings</h1>
       <p className="text-sm text-slate-500">ข้อมูลเก็บใน browser ของเครื่องนี้แบบเข้ารหัส AES-256 · {derived.length} operations · {db.patients.length} patients · {buildLabel}</p>
       <div className="mt-3 flex gap-1 border-b border-slate-200">{TABS.map(([k, l]) => <button key={k} onClick={() => go(k ? `settings/${k}` : 'settings')} className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{l}</button>)}</div>
     </div>)
-  if (tab === 'sync') return <div className="space-y-4">{head}<SyncPage embedded /></div>
+  if (tab === 'sync') return <div className="space-y-4">{head}<CalendarSettings /><SyncPage embedded /></div>
   if (tab === 'fields') return <div className="space-y-4">{head}<ProcFieldsSettings /></div>
   return (
     <div className="space-y-4">

@@ -6,11 +6,14 @@ import { getTemplate, applyTemplate, frequentProcs, tplKey, templateFrom, TPL_LA
 import { blankOp } from './OperationForm'
 import ComorbidityPicker from '../components/ComorbidityPicker'
 import QuickScan from '../components/QuickScan'
+import TodayCases from '../components/TodayCases'
+import { useEffect } from 'react'
 import EntryModeSwitch from '../components/EntryModeSwitch'
 import ModuleFields from '../components/ModuleFields'
 import { modulesFor } from '../lib/modules'
 import { OP_FIELDS } from '../lib/opNoteParser'
 
+const pickProcRefGlobal = { current: () => {} }
 const today = () => new Date().toISOString().slice(0, 10)
 const yday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10)
 const Chips = ({ value, options, onChange, size = 'md' }) => (
@@ -31,13 +34,14 @@ export default function QuickEntry() {
   const knownPt = st.hn.trim() ? db.patients.find(p => p.hn && p.hn.toUpperCase() === st.hn.trim().toUpperCase()) : null
   const todays = db.operations.filter(o => o.opDate === op.opDate).length
 
-  const pickProc = name => {
+  const pickProc = (name, from) => {
     const tpl = getTemplate(db, name)
-    const base = { ...op, operationName: name, subspecialty: '', urgency: '', approach: '', anesthesia: '', woundClass: '', drain: null }
+    const base = { ...(from || op), operationName: name, subspecialty: '', urgency: '', approach: '', anesthesia: '', woundClass: '', drain: null }
     const r = applyTemplate(base, tpl)
     if (!r.op.subspecialty) r.op.subspecialty = me?.unit || ''
     setSt(s => ({ ...s, op: r.op })); setApplied(tpl ? { ...tpl, fields: r.applied } : null); setQ('')
   }
+  pickProcRefGlobal.current = pickProc
   const onHnBlur = () => {
     if (!knownPt) return
     const prev = [...db.operations].filter(o => o.patientId === knownPt.id).sort((a, b) => (a.opDate < b.opDate ? 1 : -1))[0]
@@ -48,8 +52,10 @@ export default function QuickEntry() {
     if (!st.hn.trim()) return setErr('ใส่ HN')
     if (!op.operationName.trim()) return setErr('เลือกหัตถการ')
     if (!op.opDate || op.opDate > today()) return setErr('วันที่ไม่ถูกต้อง')
-    const clean = { ...op, age: op.age === '' ? null : +op.age, anesthesia: op.anesthesia || null, surgeons: [{ surgeonId: me?.id || 'S-001', role: st.role }], myRole: st.role, primarySurgeonText: st.role !== 'Primary' ? st.primaryText : '', quickEntry: true, ...(scanned ? { source: 'op-note-scan' } : {}) }
+    const clean = { ...op, age: op.age === '' ? null : +op.age, anesthesia: op.anesthesia || null, surgeons: [{ surgeonId: me?.id || 'S-001', role: st.role }], myRole: st.role, primarySurgeonText: st.role !== 'Primary' ? st.primaryText : '', quickEntry: true, ...(scanned ? { source: 'op-note-scan' } : fromCal ? { source: 'calendar' } : {}) }
     const id = actions.saveOperation({ op: clean, patient: { id: knownPt?.id, hn: st.hn.trim(), name: st.name, sex: op.sex }, complications: [] })
+    if (fromCal && !fromCal.demo) actions.setSettings({ calStatus: { ...(db.settings.calStatus || {}), [fromCal.key]: { s: 'done', d: fromCal.date, op: id } } })
+    setFromCal(null)
     if (thenEdit) return go(`edit/${id}`)
     setSaved({ id, name: op.operationName, hn: st.hn.trim() })
     setSt(fresh({ opDate: op.opDate, role: st.role })); setApplied(null); setMoreCm(false); setMoreMod(false); setScanned(null)
@@ -68,6 +74,16 @@ export default function QuickEntry() {
     })
     setScanned({ hn: !!v.hn, n: found.length, items: found })
   }
+  // prefill from "today's cases" (Google Calendar)
+  const [fromCal, setFromCal] = useState(null)
+  useEffect(() => {
+    const it = db.drafts?.quickPrefill; if (!it) return
+    actions.setDraft('quickPrefill', null); setFromCal(it)
+    const base = { ...op, opDate: it.date || op.opDate, diagnosis: it.dx || '', anesthesia: it.anesthesia || '', sex: it.sex || '' }
+    setSt(s => ({ ...s, hn: it.hn || '', name: it.name || '', op: base }))
+    if (it.op) setTimeout(() => pickProcRefGlobal.current(it.op, base), 0)
+    else setOp({})
+  }, [])
   const missing = [!op.sex && 'Sex', !op.diagnosis && 'Diagnosis', !op.urgency && 'Urgency', !op.approach && 'Approach'].filter(Boolean)
 
   return (
@@ -79,6 +95,8 @@ export default function QuickEntry() {
       </div>
       {saved && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"><Check size={16} /> บันทึก <b>{saved.id}</b> · {saved.hn} · {saved.name} <button className="ml-auto flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 shadow-sm" onClick={() => go(`edit/${saved.id}`)}><Pencil size={12} /> เติมรายละเอียด</button></div>}
 
+      <TodayCases compact />
+      {fromCal && <p className="rounded-lg bg-brand-50 px-3 py-2 text-xs text-brand-800">กรอกจากปฏิทิน: {fromCal.kind}{fromCal.room ? ` ${fromCal.room}` : ''} ลำดับ {fromCal.order} — ตรวจทานแล้วกดบันทึก{fromCal.demo ? ' (ข้อมูลตัวอย่าง)' : ''}</p>}
       <QuickScan onResult={onScan} />
       {scanned && <div className={`rounded-xl border p-3 text-xs ${scanned.n ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-rose-200 bg-rose-50 text-rose-800'}`}>
         {scanned.n ? <><b>อ่านได้ {scanned.n} รายการ — ตรวจทานก่อนบันทึก</b> (กรอกให้เฉพาะช่องที่ยังว่าง)<ul className="mt-1 space-y-0.5">{scanned.items.filter(x => x.key !== 'conversion' || x.value === 'Yes').map(x => <li key={x.key}><span className="text-amber-700">{x.key === '_hn' ? 'HN' : (OP_FIELDS[x.key]?.label || x.key).replace(/ \(.*\)$/, '')}:</span> <b>{String(x.value)}</b></li>)}</ul>{!scanned.hn && <div className="mt-1 font-semibold text-rose-700">ไม่พบ HN ในรูป — กรุณากรอก HN เอง</div>}</> : 'อ่านข้อมูลจากรูปไม่ได้ — ลองครอปให้เหลือเฉพาะส่วนหัวของ op note แล้วอ่านใหม่ หรือกรอกเอง'}

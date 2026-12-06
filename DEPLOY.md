@@ -61,3 +61,10 @@
 
 - Token Google อายุ ~1 ชม. — เปิดแอปใหม่ระบบต่ออายุให้เอง · ถ้าเห็น “Drive · แตะเพื่อเชื่อมต่อใหม่” ที่ sidebar ให้แตะ (ระหว่างนั้นข้อมูลยังบันทึกในเครื่องตามปกติ)
 - ข้อมูลใน Drive อยู่ในโฟลเดอร์ซ่อนของแอป (มองไม่เห็นในหน้า Drive) และเข้ารหัส AES-256 ก่อนส่ง
+
+## G. Google Calendar → ตารางผ่าตัดวันนี้ (v4.7)
+ใน Google Cloud project เดิม (SurgDB):
+1. **APIs & Services → Library** → ค้นหา **Google Calendar API** → **Enable**
+2. **Google Auth Platform → Data Access → Add or remove scopes** → ค้น `calendar.events.readonly` → ติ๊ก → Update → **Save**
+3. ในแอป: Settings → Sync & Calendar → เปิดสวิตช์ “Google Calendar → ตารางผ่าตัดวันนี้” → **เชื่อม Google Calendar** → login → อนุญาต
+- อ่านอย่างเดียว · เฉพาะวันนี้ (ตั้งให้ย้อนหลังได้) · ไม่ดึงล่วงหน้า · ไม่เขียนกลับปฏิทิน

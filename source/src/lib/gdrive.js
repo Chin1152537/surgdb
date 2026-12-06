@@ -6,6 +6,10 @@
 
 export const DEFAULT_CLIENT_ID = '1061467738645-hk6iovn99gp680gsrnfhcok9osamlnkd.apps.googleusercontent.com' // public OAuth client ID (not a secret)
 export const SCOPE = 'https://www.googleapis.com/auth/drive.appdata'
+export const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly'
+// calendar read access is requested only when the user switched "Calendar → today's cases" on (this device)
+export const calOn = () => { try { return localStorage.getItem('surgdb-cal-on') === '1' } catch { return false } }
+const scopes = () => [SCOPE, ...(calOn() ? [CAL_SCOPE] : [])].join(' ')
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3'
 const TK = 'surgdb-gd-token', ST = 'surgdb-gd-state', INTENT = 'surgdb-gd-intent'
 
@@ -15,8 +19,9 @@ const isIOSStandalone = () => navigator.standalone === true || (window.matchMedi
 
 // ── token handling ──
 function parseHash(h) { const p = new URLSearchParams(h.replace(/^#/, '')); return p.get('access_token') || p.get('error') ? Object.fromEntries(p) : null }
-function saveToken(p) { const t = { token: p.access_token, exp: Date.now() + (+p.expires_in || 3600) * 1000 - 60000 }; sessionStorage.setItem(TK, JSON.stringify(t)); return t }
+function saveToken(p) { const t = { token: p.access_token, scope: p.scope || '', exp: Date.now() + (+p.expires_in || 3600) * 1000 - 60000 }; sessionStorage.setItem(TK, JSON.stringify(t)); return t }
 export function getToken() { try { const t = JSON.parse(sessionStorage.getItem(TK) || 'null'); return t && t.exp > Date.now() ? t.token : null } catch { return null } }
+export function hasScope(sc) { try { const t = JSON.parse(sessionStorage.getItem(TK) || 'null'); return !!(t && t.exp > Date.now() && (t.scope || '').split(' ').includes(sc)) } catch { return false } }
 export function clearToken() { sessionStorage.removeItem(TK) }
 export const takeIntent = () => { const v = sessionStorage.getItem(INTENT); sessionStorage.removeItem(INTENT); return v }
 export const peekIntent = () => sessionStorage.getItem(INTENT)
@@ -39,7 +44,7 @@ export function handleRedirect() {
 
 function authUrl(clientId, { silent, hint }) {
   const state = crypto.getRandomValues(new Uint32Array(2)).join('-'); sessionStorage.setItem(ST, state)
-  const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri(), response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state, ...(silent ? { prompt: 'none' } : {}), ...(hint ? { login_hint: hint } : {}) })
+  const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri(), response_type: 'token', scope: scopes(), include_granted_scopes: 'true', state, ...(silent ? { prompt: 'none' } : {}), ...(hint ? { login_hint: hint } : {}) })
   return 'https://accounts.google.com/o/oauth2/v2/auth?' + q
 }
 
@@ -69,7 +74,7 @@ export function signIn(clientId, { intent, hint, forceRedirect } = {}) {
 export function silentRedirect(clientId, hint) { sessionStorage.setItem(INTENT, 'silent'); location.assign(authUrl(clientId, { silent: true, hint })) }
 
 // ── Drive API ──
-async function api(url, opt = {}) {
+export async function api(url, opt = {}) {
   const token = getToken()
   if (!token) { const e = new Error('AUTH'); e.code = 'AUTH'; throw e }
   const r = await fetch(url, { ...opt, headers: { Authorization: `Bearer ${token}`, ...(opt.headers || {}) } })
