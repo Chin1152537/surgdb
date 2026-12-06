@@ -15,9 +15,10 @@ import Settings from './pages/Settings'
 import LockScreen from './components/LockScreen'
 import * as Drive from './lib/driveEngine'
 import QuickEntry from './pages/QuickEntry'
+import ErrorBoundary from './components/ErrorBoundary'
 import { lastMode } from './components/EntryModeSwitch'
 import { checkUpdate } from './lib/version'
-import { getToken, silentRedirect, canUseDrive, peekIntent, takeIntent } from './lib/gdrive'
+import { getToken, peekIntent, takeIntent } from './lib/gdrive'
 import DriveBadge from './components/DriveBadge'
 
 const NAV = [
@@ -62,10 +63,6 @@ export default function App() {
     if (peekIntent() === 'enable' && getToken()) { takeIntent(); Drive.enable(security).then(() => { location.hash = 'sync' }) } // returned from Google redirect (iPhone/iPad)
     Drive.start(security); return () => Drive.stop()
   }, [phase, !!device?.gdrive?.enabled])
-  useEffect(() => {
-    const g = device?.gdrive
-    if (phase === 'locked' && g?.enabled && canUseDrive() && navigator.onLine && !getToken() && !sessionStorage.getItem('surgdb-gd-silent')) { sessionStorage.setItem('surgdb-gd-silent', '1'); silentRedirect(Drive.clientId(), g.email) }
-  }, [phase, device])
 
   if (phase !== 'open' || !db) return <LockScreen phase={phase} security={security} legacyInfo={legacyInfo} kit={kit} db={db} lockReason={lockReason} device={store.device} />
 
@@ -134,7 +131,7 @@ export default function App() {
             {newVer && <div className="flex flex-wrap items-center justify-center gap-2 bg-sky-600 px-4 py-1.5 text-xs text-white"><RefreshCw size={13} /> มีเวอร์ชันใหม่ (v{newVer.version}) <button className="rounded bg-white px-2 py-0.5 font-semibold text-sky-700" onClick={async () => { await security.flushNow(); location.reload() }}>อัปเดตตอนนี้</button><button className="underline opacity-80" onClick={() => setNewVer(null)}>ภายหลัง</button><span className="opacity-75">· ข้อมูลไม่หาย (ต้องใส่รหัสผ่านอีกครั้ง)</span></div>}
             {demoN > 0 && <div className="flex flex-wrap items-center justify-center gap-2 bg-violet-600 px-4 py-1.5 text-xs text-white">กำลังใช้ข้อมูลตัวอย่าง ({demoN} เคสสมมติ, HN DEMO-xxxx) <button className="rounded bg-white/20 px-2 py-0.5 hover:bg-white/30" onClick={() => confirm('ลบข้อมูลตัวอย่างทั้งหมด? (ข้อมูลจริงที่บันทึกไว้ไม่ถูกลบ)') && store.actions.removeDemo()}>ลบข้อมูลตัวอย่าง</button></div>}
             {remind > 0 && derived.length > demoN && (backupDays === null || backupDays > remind) && !snooze && <div className="flex flex-wrap items-center justify-center gap-2 bg-amber-100 px-4 py-1.5 text-xs text-amber-900">{backupDays === null ? 'ยังไม่เคย backup ข้อมูล' : `ไม่ได้ backup มา ${Math.floor(backupDays)} วัน`} — ถ้าเครื่องเสียหรือ browser ล้างข้อมูล ข้อมูลจะหาย <button className="rounded bg-amber-600 px-2 py-0.5 text-white" onClick={() => go('settings')}>Backup ตอนนี้</button><button className="underline" onClick={() => setSnooze(true)}>ภายหลัง</button></div>}
-            <div className="mx-auto max-w-[1400px] p-4 md:p-6">{body}</div>
+            <div className="mx-auto max-w-[1400px] p-4 md:p-6"><ErrorBoundary resetKey={route}>{body}</ErrorBoundary></div>
             {allowed.includes('quick') && !['quick', 'new', 'edit'].includes(p) && <button onClick={() => go('quick')} className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-brand-600 text-white shadow-lg active:scale-95 md:hidden" aria-label="บันทึกด่วน"><Plus size={28} /></button>}
           </main>
         </div>

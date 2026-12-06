@@ -1,15 +1,28 @@
 // Fully offline OCR: Tesseract worker + WASM core + English model are embedded in this file.
 // Nothing is fetched from the network — the worker's fetch() is replaced by a shim that only
 // serves the embedded language model and refuses everything else. The page CSP also blocks network.
-import workerSrc from '../ocr-assets/worker.min.js.txt?raw'
-import coreSrc from '../ocr-assets/core.js.txt?raw'
-import engB64 from '../ocr-assets/eng.b64.txt?raw'
+// Web (https) build: the 8 MB OCR engine lives in ./ocr/*.txt next to index.html and is loaded only when a
+// scan starts (then cached offline by the service worker). Single-file build (file://): embedded as before.
 import { createWorker } from 'tesseract.js'
+/* global __SPLIT_OCR__ */
+let assets = null
+async function loadAssets() {
+  if (assets) return assets
+  if (__SPLIT_OCR__) {
+    const get = async f => { const r = await fetch(`./ocr/${f}`); if (!r.ok) throw new Error(`โหลดชุด OCR ไม่สำเร็จ (${r.status}) — ต้องต่อ internet ครั้งแรกที่ใช้ scan`); return r.text() }
+    const [workerSrc, coreSrc, engB64] = await Promise.all([get('worker.min.js.txt'), get('core.js.txt'), get('eng.b64.txt')])
+    assets = { workerSrc, coreSrc, engB64 }
+  } else {
+    const [w, c, e] = await Promise.all([import('../ocr-assets/worker.min.js.txt?raw'), import('../ocr-assets/core.js.txt?raw'), import('../ocr-assets/eng.b64.txt?raw')])
+    assets = { workerSrc: w.default, coreSrc: c.default, engB64: e.default }
+  }
+  return assets
+}
 
 let workerPromise = null
 let progressCb = () => {}
 
-function buildWorkerURL() {
+function buildWorkerURL({ workerSrc, coreSrc, engB64 }) {
   const shim = `
     const __B64 = ${JSON.stringify(engB64.trim())};
     let __TD = null;
@@ -31,8 +44,9 @@ export function hasSIMD() {
 export async function getOCR(onProgress) {
   if (onProgress) progressCb = onProgress
   if (!workerPromise) {
+    const a = await loadAssets()
     workerPromise = createWorker('eng', 1, {
-      workerPath: buildWorkerURL(),
+      workerPath: buildWorkerURL(a),
       workerBlobURL: false,
       corePath: 'embedded-core.js',
       langPath: 'https://offline.invalid',

@@ -22,7 +22,7 @@ export default function QuickEntry() {
   const { db, actions, go, me } = useDB()
   const fresh = (keep = {}) => ({ op: { ...blankOp(me), anesthesia: '', comorbidities: [], ...keep }, hn: '', name: '', role: keep.role || 'Primary', primaryText: '' })
   const [st, setSt] = useState(() => fresh())
-  const [q, setQ] = useState(''), [applied, setApplied] = useState(null), [saved, setSaved] = useState(null), [err, setErr] = useState(''), [moreCm, setMoreCm] = useState(false)
+  const [q, setQ] = useState(''), [applied, setApplied] = useState(null), [saved, setSaved] = useState(null), [err, setErr] = useState(''), [moreCm, setMoreCm] = useState(false), [moreMod, setMoreMod] = useState(false)
   const { op } = st
   const setOp = p => setSt(s => ({ ...s, op: { ...s.op, ...p } }))
   const freq = useMemo(() => frequentProcs(db, 10), [db.operations, db.settings.procTemplates])

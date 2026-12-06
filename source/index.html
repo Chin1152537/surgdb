@@ -11,10 +11,32 @@
 <meta name="apple-mobile-web-app-title" content="SurgDB" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-<title>Surgical Database v4.5 — Department of Surgery</title>
+<title>Surgical Database v4.6 — Department of Surgery</title>
 </head>
 <body class="bg-slate-50">
-<div id="root"></div>
+<div id="root"><div id="boot" style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1f1b;color:#cbd5e1;font:15px system-ui,-apple-system,sans-serif;text-align:center;padding:24px"><div><div style="font-size:18px;font-weight:600;color:#fff">Surgical Database</div><div id="boot-msg" style="margin-top:8px">กำลังโหลด…</div><div id="boot-err" style="margin-top:10px;font-size:12px;color:#fda4af;max-width:520px;word-break:break-word"></div><button id="boot-fix" style="display:none;margin-top:16px;padding:10px 16px;border-radius:10px;border:0;background:#0b6e56;color:#fff;font-size:15px">ซ่อมแซม: ล้าง cache แล้วโหลดใหม่</button><div id="boot-note" style="display:none;margin-top:8px;font-size:12px;color:#94a3b8">ข้อมูลของคุณไม่ถูกลบ — ล้างเฉพาะไฟล์โปรแกรมที่เก็บไว้</div></div></div></div>
+    <script>
+      (function () {
+        var shown = false
+        function fail(msg) {
+          if (window.__surgdbBooted && !msg) return
+          if (shown) return; shown = true
+          var m = document.getElementById('boot-msg'), e = document.getElementById('boot-err'), b = document.getElementById('boot-fix'), n = document.getElementById('boot-note')
+          if (!m) return
+          m.textContent = 'แอปโหลดไม่สำเร็จ'; if (msg) e.textContent = msg; b.style.display = 'inline-block'; n.style.display = 'block'
+          b.onclick = function () {
+            b.textContent = 'กำลังซ่อม…'
+            var p1 = navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister() })) }) : Promise.resolve()
+            var p2 = window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k) })) }) : Promise.resolve()
+            Promise.all([p1, p2]).catch(function () {}).then(function () { location.replace(location.pathname + '?r=' + Date.now()) })
+          }
+        }
+        window.addEventListener('error', function (ev) { if (!window.__surgdbBooted) fail(String(ev.message || ev.error || 'Script error')) })
+        window.addEventListener('unhandledrejection', function (ev) { if (!window.__surgdbBooted) fail(String(ev.reason && ev.reason.message || ev.reason)) })
+        setTimeout(function () { if (!window.__surgdbBooted) fail('') }, 20000)
+        window.__surgdbFail = fail
+      })()
+    </script>
 <script type="module" src="/src/main.jsx"></script>
 </body>
 </html>
