@@ -66,24 +66,36 @@ export function mergeSync(d, inc, dev) {
   for (const [k, t] of Object.entries(inc.sync.tomb || {})) if (!d.sync.tomb[k] || d.sync.tomb[k] < t) d.sync.tomb[k] = t
 
   const pidMap = {}, sgMap = {}
+  // integrity baseline: cases whose patient is missing (should be 0; never allow a merge to increase it)
+  const orphansOf = x => { const ids = new Set(x.patients.map(p => p.id)); return x.operations.filter(o => !ids.has(o.patientId)).length }
+  const orphBefore = orphansOf(d)
+  const gone = { patients: new Map() } // patients removed by tombstones in this merge (by id), for repair below
   const order = ['surgeons', 'catalog', 'patients', 'operations', 'complications', 'reflections']
   for (const c of order) {
     const loc = d[c] = d[c] || []
     const bySid = new Map(loc.map(r => [r._sid, r]))
     const byId = new Map(loc.map(r => [r.id, r]))
+    // records the sender holds as separate rows — never collapse one of them onto another (dedupe asymmetry)
+    const incSids = new Set((inc[c] || []).map(r => A(r._sid)))
+    const free = x => !incSids.has(x._sid)
+    // local rows that a live incoming row stands for (re-created under a new id, e.g. Excel "replace" / backup restore):
+    // a tombstone of the old id must not delete them while the sender still has the case
+    const rescued = new Set()
     for (let r of inc[c] || []) {
-      r = { ...r, _sid: A(r._sid) }
+      const raw = r._sid
+      r = { ...r, _sid: A(raw) }
       if (c === 'patients') { /* patient id is random → keep; map later */ }
       if (c === 'operations') { r.patientId = pidMap[r.patientId] || r.patientId; r.surgeons = (r.surgeons || []).map(s => ({ ...s, surgeonId: sgMap[s.surgeonId] || s.surgeonId })) }
       if (c === 'complications' && r._opSid) r._opSid = A(r._opSid)
-      const tomb = d.sync.tomb[`${c}:${r._sid}`]
+      // tombstone of this exact record; the record it was merged into only counts once that one is gone locally
+      const tomb = d.sync.tomb[`${c}:${raw}`] || (r._sid !== raw && !bySid.has(r._sid) ? d.sync.tomb[`${c}:${r._sid}`] : undefined)
       if (tomb && tomb >= (r._u || EPOCH)) continue
       let cur = bySid.get(r._sid)
       // de-duplicate records created independently on two devices (e.g. same Excel imported twice)
-      if (!cur && c === 'patients' && r.hn) { cur = loc.find(p => p.hn && p.hn.trim().toUpperCase() === r.hn.trim().toUpperCase()); if (cur) { alias[r._sid] = cur._sid; rep.deduped++ } }
+      if (!cur && c === 'patients' && r.hn) { cur = loc.find(p => free(p) && p.hn && p.hn.trim().toUpperCase() === r.hn.trim().toUpperCase()); if (cur) { alias[r._sid] = cur._sid; rep.deduped++ } }
       if (!cur && c === 'operations') {
         const pt = d.patients.find(p => p.id === r.patientId)
-        cur = loc.find(o => o.opDate === r.opDate && (o.operationName || '').trim().toLowerCase() === (r.operationName || '').trim().toLowerCase() && o.patientId === r.patientId && pt)
+        cur = loc.find(o => free(o) && o.opDate === r.opDate && (o.operationName || '').trim().toLowerCase() === (r.operationName || '').trim().toLowerCase() && o.patientId === r.patientId && pt)
         if (cur) { alias[r._sid] = cur._sid; rep.deduped++ }
       }
       if (!cur && c === 'catalog') { cur = loc.find(x => x.id === r.id && x.name === r.name); if (cur) alias[r._sid] = cur._sid }
@@ -91,6 +103,7 @@ export function mergeSync(d, inc, dev) {
       if (!cur && c === 'surgeons') { cur = loc.find(s => s.name && s.name === r.name); if (cur) { alias[r._sid] = cur._sid } }
       if (!cur && c === 'complications') { cur = loc.find(x => x._opSid && x._opSid === r._opSid && x.type === r.type && x.grade === r.grade && (x.detail || '') === (r.detail || '')); if (cur) alias[r._sid] = cur._sid }
       if (cur) {
+        if (cur._sid !== raw) rescued.add(cur._sid)
         if (c === 'patients') pidMap[r.id] = cur.id
         if (c === 'surgeons') sgMap[r.id] = cur.id
         if ((r._u || EPOCH) > (cur._u || EPOCH)) {
@@ -110,7 +123,13 @@ export function mergeSync(d, inc, dev) {
       loc.push(n); bySid.set(n._sid, n); byId.set(n.id, n); bump(rep.added, c)
     }
     // apply tombstones to local
-    const keep = loc.filter(r => { const t = d.sync.tomb[`${c}:${r._sid}`]; const del = t && t >= (r._u || EPOCH); if (del) bump(rep.deleted, c); return !del })
+    const keep = loc.filter(r => {
+      const k = `${c}:${r._sid}`, t = d.sync.tomb[k]
+      if (t && rescued.has(r._sid)) { delete d.sync.tomb[k]; return true }
+      const del = t && t >= (r._u || EPOCH)
+      if (del) { bump(rep.deleted, c); if (c === 'patients') gone.patients.set(r.id, r) }
+      return !del
+    })
     d[c] = keep
     // display-ID collisions: deterministic winner (earliest created, then _sid) keeps the ID on every device; others renumbered
     const field = c === 'patients' ? 'studyId' : 'id'
@@ -142,6 +161,17 @@ export function mergeSync(d, inc, dev) {
   for (const k of Object.keys(d.selfScores)) { const t = d.sync.tomb[`selfScores:${k}`]; if (t && t >= (d.sync.ks[`selfScores:${k}`] || EPOCH)) delete d.selfScores[k] }
   // settings (whitelisted keys), whole-block LWW
   if ((inc.sync.settingsU || EPOCH) > (d.sync.settingsU || EPOCH)) { SYNC_SETTINGS.forEach(k => { if (inc.settings?.[k] !== undefined) d.settings[k] = inc.settings[k] }); d.sync.settingsU = inc.sync.settingsU }
+  // integrity: a patient still referenced by a case is never deleted (e.g. removed on one device while a case was added on another)
+  const ptIds = new Set(d.patients.map(p => p.id))
+  for (const o of d.operations) {
+    if (ptIds.has(o.patientId)) continue
+    const p = gone.patients.get(o.patientId)
+    if (p) { delete d.sync.tomb[`patients:${p._sid}`]; p._u = now; p._dev = dev; d.patients.push(p); ptIds.add(p.id); rep.deleted.patients-- }
+  }
+  if (orphansOf(d) > orphBefore) {
+    const e = new Error(`Sync หยุดเพื่อป้องกันข้อมูลเสียหาย — ข้อมูลจากอีกเครื่องจะทำให้ ${orphansOf(d) - orphBefore} เคสไม่มีข้อมูลผู้ป่วย`)
+    e.code = 'INTEGRITY'; throw e
+  }
   if (sgMap[d.settings.currentSurgeonId]) d.settings.currentSurgeonId = sgMap[d.settings.currentSurgeonId]
   // audit: union
   const seen = new Set(d.audit.map(a => `${a.ts}|${a.action}|${a.entityId}|${a.summary}`))

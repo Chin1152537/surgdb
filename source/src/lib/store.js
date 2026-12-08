@@ -452,12 +452,27 @@ export function useDBProvider() {
         })
         return savedId
       },
-      deleteOperation(id) {
+      // delete by sync identity (display IDs can collide briefly between devices); returns what Undo needs
+      deleteOperation(id, sid) {
+        let undo = null
         commit(d => {
-          const op = d.operations.find(o => o.id === id)
-          d.operations = d.operations.filter(o => o.id !== id)
-          d.complications = d.complications.filter(c => c.operationId !== id)
-          log(d, 'DELETE', 'operation', id, op?.operationName || '')
+          const op = d.operations.find(o => (sid ? o._sid === sid : o.id === id))
+          if (!op) return d
+          const cx = d.complications.filter(c => c.operationId === op.id)
+          undo = { op: structuredClone(op), cx: structuredClone(cx) }
+          d.operations = d.operations.filter(o => o !== op)
+          d.complications = d.complications.filter(c => c.operationId !== op.id)
+          log(d, 'DELETE', 'operation', op.id, op.operationName || '')
+          return d
+        })
+        return undo
+      },
+      undoDelete(u) {
+        if (!u) return
+        commit(d => {
+          if (d.operations.some(o => o._sid === u.op._sid)) return d
+          d.operations.push(u.op); d.complications.push(...u.cx)
+          log(d, 'CREATE', 'operation', u.op.id, `Undo delete — ${u.op.operationName || ''}`)
           return d
         })
       },

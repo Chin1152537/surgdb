@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, Pencil, Trash2, AlertCircle, Clock, Eye, EyeOff, Plus } from 'lucide-react'
 import { useDB, completeness } from '../lib/store'
 import { applyFilter, EMPTY_FILTER } from '../lib/stats'
@@ -13,6 +13,8 @@ export default function Registry({ param = '' }) {
   const [showId, setShowId] = useState(role !== 'Department Head')
   const [page, setPage] = useState(0)
   const [del, setDel] = useState(null)
+  const [undo, setUndo] = useState(null), undoT = useRef(null)
+  useEffect(() => () => clearTimeout(undoT.current), [])
   const years = [...new Set(derived.map(o => o.year).filter(Boolean))].sort()
   const ops = useMemo(() => {
     let a = applyFilter(derived, f)
@@ -84,10 +86,20 @@ export default function Registry({ param = '' }) {
           <button className="btn-ghost" disabled={(page + 1) * PAGE >= ops.length} onClick={() => setPage(page + 1)}>ถัดไป ›</button>
         </div>
       )}
+      {undo && <div role="status" className="fixed inset-x-0 bottom-20 z-50 mx-auto flex w-fit max-w-[92vw] items-center gap-3 rounded-full bg-slate-900 px-4 py-2.5 text-sm text-white shadow-lg md:bottom-6">
+        <span className="truncate">ลบแล้ว: {undo.label}</span>
+        <button className="shrink-0 rounded-full bg-white px-3 py-1 font-semibold text-slate-900" onClick={() => { actions.undoDelete(undo); setUndo(null); clearTimeout(undoT.current) }}>เลิกทำ</button>
+      </div>}
       <Modal open={!!del} onClose={() => setDel(null)} title="ลบ operation นี้?">
         {del && <>
-          <p className="text-sm">ลบ <b>{del.id}</b> — {del.operationName} ({del.opDate}) และ complication ที่ผูกอยู่ {del.nCx} รายการ การลบจะถูกบันทึกใน audit log และ<b>ย้อนกลับไม่ได้</b> (ยกเว้น restore จาก backup)</p>
-          <div className="mt-4 flex justify-end gap-2"><button className="btn-ghost" onClick={() => setDel(null)}>ยกเลิก</button><button className="btn bg-rose-600 text-white hover:bg-rose-700" onClick={() => { actions.deleteOperation(del.id); setDel(null) }}>ลบ</button></div>
+          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm">
+            <div className="text-xs text-rose-700">เคสที่จะลบ</div>
+            <div className="mt-1 font-semibold">{del.operationName || '—'}</div>
+            <div className="mt-0.5 text-slate-700">HN <b className="font-mono">{del.patient?.hn || '—'}</b> {del.patient?.name ? `· ${del.patient.name}` : ''} · วันที่ <b>{del.opDate || '—'}</b></div>
+            <div className="mt-0.5 text-xs text-slate-500">{del.id}{del.nCx ? ` · complication ${del.nCx} รายการจะถูกลบด้วย` : ''}</div>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">ลบแล้วจะลบในทุกเครื่องที่ sync ด้วย · กด "เลิกทำ" ได้ภายใน 10 วินาที</p>
+          <div className="mt-4 flex justify-end gap-2"><button className="btn-ghost" onClick={() => setDel(null)}>ยกเลิก</button><button className="btn bg-rose-600 text-white hover:bg-rose-700" onClick={() => { const u = actions.deleteOperation(del.id, del._sid); setDel(null); clearTimeout(undoT.current); setUndo(u ? { ...u, label: `${del.operationName || del.id} (${del.opDate || ''})` } : null); undoT.current = setTimeout(() => setUndo(null), 10000) }}>ลบเคสนี้</button></div>
         </>}
       </Modal>
     </div>

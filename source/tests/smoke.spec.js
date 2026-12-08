@@ -70,6 +70,17 @@ test('desktop: sign up → every page → save case → export → log out → u
   }
   await test.step('case appears in registry', findCase)
 
+  await test.step('delete shows case details, then Undo brings it back', async () => {
+    await page.locator('tr:has-text("CI-0001") button:has(svg.lucide-trash-2)').first().click()
+    await expect(page.locator('div.border-rose-200:has-text("เคสที่จะลบ")')).toContainText('CI-0001')
+    await page.getByRole('button', { name: 'ลบเคสนี้' }).click()
+    await expect(page.getByRole('status')).toContainText('ลบแล้ว')
+    await expect(page.locator('main tbody')).not.toContainText('CI-0001')
+    await page.getByRole('button', { name: 'เลิกทำ' }).click()
+    await expect(page.locator('main tbody')).toContainText('CI-0001')
+    expect(errs).toEqual([])
+  })
+
   await test.step('export Excel', async () => {
     await page.evaluate(() => { location.hash = 'export' }); await page.waitForTimeout(500)
     const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('button:has-text("Excel (.xlsx)")').first().click()])
