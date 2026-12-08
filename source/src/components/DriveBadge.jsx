@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Cloud, CloudOff, RefreshCw, AlertTriangle } from 'lucide-react'
-import { subscribe } from '../lib/driveEngine'
+import { subscribe, reconnect, syncNow } from '../lib/driveEngine'
 
 export const ago = t => { if (!t) return '—'; const m = (Date.now() - new Date(t)) / 6e4; return m < 1 ? 'เมื่อสักครู่' : m < 60 ? `${Math.floor(m)} นาทีที่แล้ว` : m < 1440 ? `${Math.floor(m / 60)} ชม.ที่แล้ว` : `${Math.floor(m / 1440)} วันที่แล้ว` }
 export function useDrive() { const [s, setS] = useState(null); useEffect(() => subscribe(setS), []); return s }
@@ -20,4 +20,33 @@ export default function DriveBadge({ onClick }) {
   }
   const [I, c, t] = map[s.status] || map.idle
   return <button onClick={onClick} className="mb-2 flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11px] text-slate-300 hover:bg-ink-700"><I size={13} className={c} /> {t}</button>
+}
+
+// Banner shown on every screen size when Drive sync has stopped (token expired / error).
+// iPhone has no sidebar, so without this the user never learns sync stopped.
+export function DriveAlert({ security }) {
+  const s = useDrive(); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
+  if (!s || !['auth', 'error'].includes(s.status)) return null
+  const last = [s.lastPush, s.lastPull].filter(Boolean).sort().pop()
+  const act = async () => {
+    setBusy(true); setErr('')
+    try { if (s.status === 'auth') await reconnect(security); else await syncNow() } catch (e) { setErr(e.message || String(e)) } finally { setBusy(false) }
+  }
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-center gap-2 bg-amber-500 px-4 py-2 text-xs font-medium text-white">
+      {s.status === 'auth' ? <CloudOff size={14} /> : <AlertTriangle size={14} />}
+      {s.status === 'auth' ? 'Google Drive sync หยุดอยู่ (หมดเวลาเชื่อมต่อ)' : 'Google Drive ซิงก์ไม่สำเร็จ'} — ข้อมูลเครื่องนี้อาจไม่ล่าสุด · ซิงก์ล่าสุด {ago(last)}
+      <button disabled={busy} onClick={act} className="rounded bg-white px-2.5 py-1 font-semibold text-amber-700 disabled:opacity-60">{busy ? 'กำลังเชื่อมต่อ…' : s.status === 'auth' ? 'เชื่อมต่อใหม่' : 'ลองอีกครั้ง'}</button>
+      {(err || s.error) && <span className="w-full text-center font-normal opacity-90">{err || s.error}</span>}
+    </div>
+  )
+}
+
+// Compact status dot for the mobile top bar
+export function DriveDot({ onClick }) {
+  const s = useDrive()
+  if (!s || s.status === 'off') return null
+  const c = { idle: 'text-emerald-300', pending: 'text-sky-300', syncing: 'text-sky-300 animate-spin', auth: 'text-amber-300', offline: 'text-slate-400', error: 'text-rose-300' }[s.status] || 'text-emerald-300'
+  const I = ['auth', 'offline'].includes(s.status) ? CloudOff : s.status === 'error' ? AlertTriangle : ['pending', 'syncing'].includes(s.status) ? RefreshCw : Cloud
+  return <button onClick={onClick} aria-label="สถานะ Google Drive sync" className="flex shrink-0 items-center rounded-md px-2 py-1"><I size={15} className={c} /></button>
 }

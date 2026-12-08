@@ -19,7 +19,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { lastMode } from './components/EntryModeSwitch'
 import { checkUpdate } from './lib/version'
 import { getToken, peekIntent, takeIntent } from './lib/gdrive'
-import DriveBadge from './components/DriveBadge'
+import DriveBadge, { DriveAlert, DriveDot } from './components/DriveBadge'
 
 const NAV = [
   ['dashboard', 'Dashboard', LayoutDashboard],
@@ -125,9 +125,11 @@ export default function App() {
             {NAV.filter(([k]) => allowed.includes(k)).map(([k, label, Icon]) => (
               <button key={k} onClick={() => go(k === 'new' ? lastMode() : k)} className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs ${p === k || (k === 'new' && p === 'quick') ? 'bg-brand-600 text-white' : 'text-slate-300'}`}><Icon size={14} />{label}</button>
             ))}
-            <button onClick={logout} className="ml-auto flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-rose-300"><LogOut size={14} /> Log out</button>
+            <span className="ml-auto" /><DriveDot onClick={() => go('settings/sync')} />
+            <button onClick={logout} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-rose-300"><LogOut size={14} /> Log out</button>
           </div>
           <main className="flex-1 overflow-y-auto">
+            <DriveAlert security={security} />
             {newVer && <div className="flex flex-wrap items-center justify-center gap-2 bg-sky-600 px-4 py-1.5 text-xs text-white"><RefreshCw size={13} /> มีเวอร์ชันใหม่ (v{newVer.version}) <button className="rounded bg-white px-2 py-0.5 font-semibold text-sky-700" onClick={async () => { await security.flushNow(); location.reload() }}>อัปเดตตอนนี้</button><button className="underline opacity-80" onClick={() => setNewVer(null)}>ภายหลัง</button><span className="opacity-75">· ข้อมูลไม่หาย (ต้องใส่รหัสผ่านอีกครั้ง)</span></div>}
             {demoN > 0 && <div className="flex flex-wrap items-center justify-center gap-2 bg-violet-600 px-4 py-1.5 text-xs text-white">กำลังใช้ข้อมูลตัวอย่าง ({demoN} เคสสมมติ, HN DEMO-xxxx) <button className="rounded bg-white/20 px-2 py-0.5 hover:bg-white/30" onClick={() => confirm('ลบข้อมูลตัวอย่างทั้งหมด? (ข้อมูลจริงที่บันทึกไว้ไม่ถูกลบ)') && store.actions.removeDemo()}>ลบข้อมูลตัวอย่าง</button></div>}
             {remind > 0 && derived.length > demoN && (backupDays === null || backupDays > remind) && !snooze && <div className="flex flex-wrap items-center justify-center gap-2 bg-amber-100 px-4 py-1.5 text-xs text-amber-900">{backupDays === null ? 'ยังไม่เคย backup ข้อมูล' : `ไม่ได้ backup มา ${Math.floor(backupDays)} วัน`} — ถ้าเครื่องเสียหรือ browser ล้างข้อมูล ข้อมูลจะหาย <button className="rounded bg-amber-600 px-2 py-0.5 text-white" onClick={() => go('settings')}>Backup ตอนนี้</button><button className="underline" onClick={() => setSnooze(true)}>ภายหลัง</button></div>}

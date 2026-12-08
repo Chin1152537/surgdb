@@ -11,7 +11,7 @@ export default defineConfig({
   workers: 1,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
-    baseURL: 'http://127.0.0.1:4173/',
+    baseURL: 'http://localhost:4173/',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     launchOptions: chromePath ? { executablePath: chromePath, args: ['--no-sandbox'] } : {},
@@ -22,8 +22,8 @@ export default defineConfig({
   ],
   // serve the same build that gets deployed (dist-web)
   webServer: {
-    command: 'npx vite preview --outDir dist-web --host 127.0.0.1 --port 4173 --strictPort',
-    url: 'http://127.0.0.1:4173/',
+    command: 'npx vite preview --outDir dist-web --host localhost --port 4173 --strictPort',
+    url: 'http://localhost:4173/',
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   },

@@ -120,3 +120,25 @@ test('boot: app shell + version.json + service worker file are served', async ({
   expect(await page.evaluate(() => window.__surgdbBooted)).toBe(true)
   expect(errs).toEqual([])
 })
+
+test('iPhone: Drive sync expired → visible reconnect banner (no sidebar on phones)', async ({ page }, info) => {
+  test.skip(info.project.name !== 'iphone')
+  const errs = watch(page)
+  await signUp(page, 'empty')
+  // simulate a device that had Drive sync on, but whose Google token has expired
+  await page.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open('surgical-db', 1)
+    r.onsuccess = () => {
+      const st = r.result.transaction('kv', 'readwrite').objectStore('kv'), g = st.get('device')
+      g.onsuccess = () => { const d = g.result; d.gdrive = { ...(d.gdrive || {}), enabled: true, email: 'ci@example.com' }; st.put(d, 'device').onsuccess = res }
+      g.onerror = rej
+    }
+  }))
+  await page.reload()
+  const pw = page.getByPlaceholder('รหัสผ่าน', { exact: true })
+  await pw.fill(PASS); await pw.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Google Drive sync หยุดอยู่')
+  await expect(page.getByRole('button', { name: 'เชื่อมต่อใหม่' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'สถานะ Google Drive sync' })).toBeVisible()
+  expect(errs).toEqual([])
+})
