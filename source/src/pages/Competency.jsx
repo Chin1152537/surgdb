@@ -35,8 +35,10 @@ function Targets({ mine, roleOf }) {
   const groups = [...new Set(db.catalog.map(c => c.group))]
   const unmapped = mine.filter(o => !o.procedureIds.length)
   const rows = db.catalog.map(c => {
-    const a = mine.filter(o => o.procedureIds.includes(c.id))
-    const s = a.filter(o => roleOf(o) === 'Primary').length, as = a.filter(o => roleOf(o) === 'Assistant').length
+    // a case counts once per procedure; an additional procedure in the same operation counts with its own role
+    const credit = o => { const cs = (o.procCredits || [{ ids: o.procedureIds, role: null }]).filter(x => x.ids.includes(c.id)); if (!cs.length) return null; const rs = cs.map(x => x.role || roleOf(o)); return rs.includes('Primary') ? 'Primary' : rs[0] }
+    const a = mine.filter(o => credit(o))
+    const s = a.filter(o => credit(o) === 'Primary').length, as = a.filter(o => credit(o) === 'Assistant').length
     return { ...c, s, as, total: a.length, ops: a }
   })
   const met = rows.filter(r => r.s >= r.target).length

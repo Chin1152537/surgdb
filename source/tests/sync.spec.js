@@ -36,7 +36,7 @@ function recreateAll(d) {
   for (const o of ops) { delete o._sid; delete o._u; delete o._c; d.operations.push(o) }
 }
 
-test.beforeEach(({}, info) => { test.skip(info.project.name !== 'desktop') })
+test.beforeEach(({}, info) => { test.skip(!info.project.name.endsWith('desktop')) })
 
 test('replace-import on one device must not wipe the others (incident 2026-12-08: 167 → 3)', async () => {
   const pc = device('pc'); commit(pc, d => { for (let i = 0; i < 167; i++) addCase(d) })
@@ -149,4 +149,53 @@ test('integrity guard: a merge that would leave cases without a patient is refus
   const work = clone(pc.d) // the app always merges into a copy
   expect(() => mergeSync(work, clone(bad.d), 'pc')).toThrow(/ป้องกันข้อมูลเสียหาย/)
   expect(JSON.stringify(pc.d)).toBe(before)
+})
+
+// ── incident 2026-12: one patient, 3 debridements, month-only dates estimated to the 1st (identical HN+date+name) ──
+function three(d, base = 45) { const p = { id: 'pK' + Math.random().toString(36).slice(2, 6), hn: 'HN-K1' }; d.patients.push(p); [base, 35, 8].forEach((t, i) => { d.counters.op++; d.operations.push({ id: `OP-2026-${String(d.counters.op).padStart(4, '0')}`, patientId: p.id, opDate: '2026-02-01', operationName: 'Debridement with suture wound', opTime: t }) }) }
+const times = dev => dev.d.operations.map(o => o.opTime).sort((a, b) => a - b).join(',')
+
+test('identical-key cases imported independently on two devices pair one-to-one (no collapse, no overwrite)', async () => {
+  const A = device('A'); commit(A, d => three(d))
+  await sleep(5); const B = device('B'); commit(B, d => three(d))
+  await sleep(5); pull(A, B); expect(times(A)).toBe('8,35,45')
+  await sleep(5); pull(B, A); expect(times(B)).toBe('8,35,45')
+  expect(A.d.operations).toHaveLength(3); expect(B.d.operations).toHaveLength(3)
+})
+
+test('deleting one of identical-key cases propagates to the other device', async () => {
+  const A = device('A'); commit(A, d => three(d))
+  await sleep(5); const B = device('B'); commit(B, d => three(d))
+  await sleep(5); pull(A, B); pull(B, A)
+  await sleep(5); commit(B, d => { d.operations = d.operations.filter(o => o.opTime !== 35) })
+  await sleep(5); pull(A, B)
+  expect(times(A), 'A follows B deletion').toBe('8,45'); expect(times(B)).toBe('8,45')
+})
+
+test('identical-key cases with unequal counts are not merged (visible duplicate instead of silent loss)', async () => {
+  const A = device('A'); commit(A, d => three(d))
+  await sleep(5); const B = device('B'); commit(B, d => { three(d); d.operations.pop() })
+  await sleep(5); pull(A, B)
+  expect(A.d.operations.length).toBe(5)
+})
+
+test('re-created copy alive keeps the case even if the older copy was deleted (replace twice)', async () => {
+  const pc = device('pc'); commit(pc, d => { for (let i = 0; i < 4; i++) addCase(d) })
+  const pad = device('ipad', clone(pc.d)); pad.snap = snapshot(pad.d)
+  const phone = device('iphone'); pull(phone, pc)
+  await sleep(5); commit(pad, d => recreateAll(d))
+  await sleep(5); pull(pc, pad); pull(phone, pad)
+  await sleep(5); commit(pad, d => recreateAll(d))
+  await sleep(5); pull(pc, pad); pull(pc, phone); pull(phone, pc)
+  intact(pc, 4, 4, 'PC'); intact(phone, 4, 4, 'iPhone')
+})
+
+test('three devices converge after deleting one of identical-key cases (no flip-flop)', async () => {
+  const A = device('A'); commit(A, d => three(d))
+  await sleep(5); const B = device('B'); commit(B, d => three(d))
+  const C = device('C')
+  await sleep(5); pull(A, B); pull(B, A); pull(C, A)
+  await sleep(5); commit(B, d => { d.operations = d.operations.filter(o => o.opTime !== 35) })
+  for (let round = 0; round < 3; round++) { await sleep(3); pull(A, B); pull(A, C); pull(C, A); pull(C, B); pull(B, A); pull(B, C) }
+  for (const x of [A, B, C]) expect(times(x), x.id).toBe('8,45')
 })

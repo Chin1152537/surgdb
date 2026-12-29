@@ -3,7 +3,7 @@ import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianG
 import { Ribbon, ArrowRight, Info, AlertTriangle, Flag } from 'lucide-react'
 import { useDB } from '../lib/store'
 import { describe, fmt, rate } from '../lib/stats'
-import { tumorResected, CANCER_TYPES, oncDerived, kaplanMeier, ENDPOINT_DEFS, isCancerSuspect, guessCancerType, logRank, rmst, clarkC, LN_BENCHMARKS, lnAdequacy } from '../lib/oncology'
+import { tumorResected, CANCER_TYPES, oncDerived, kaplanMeier, ENDPOINT_DEFS, isCancerSuspect, isCancerSuggestion, guessCancerType, logRank, rmst, clarkC, LN_BENCHMARKS, lnAdequacy } from '../lib/oncology'
 import { LnBadge } from './OncFields'
 import { Card, Kpi, Select, Empty, Tip, PALETTE } from './ui'
 
@@ -42,7 +42,7 @@ export function oncMetrics(c) {
 export function OncSnapshot({ ops, allOps }) {
   const { go } = useDB()
   const c = useOncOps(ops)
-  const suspects = allOps.filter(o => !o.onc?.isCancer && isCancerSuspect(o)).length
+  const suspects = allOps.filter(isCancerSuggestion).length
   const M = oncMetrics(c)
   const fuDue = M.idx.filter(o => { const fu = o.patient?.fu || {}; return fu.vital !== 'Dead' && (!fu.last_fu_date || (Date.now() - new Date(fu.last_fu_date)) / 864e5 > 183) }).length
   const byType = CANCER_TYPES.map(t => ({ t: t.replace(/ cancer| carcinoma| surgical malignancy| tumor/i, ''), n: c.filter(o => o.onc.cancerType === t).length })).filter(x => x.n)
@@ -144,7 +144,7 @@ export function KMPanel({ c }) {
 export function OncAnalyticsTab({ ops, allOps }) {
   const { go } = useDB()
   const c = useOncOps(ops)
-  const suspects = allOps.filter(o => !o.onc?.isCancer && isCancerSuspect(o))
+  const suspects = allOps.filter(isCancerSuggestion)
   const types = CANCER_TYPES.filter(t => c.some(o => o.onc.cancerType === t))
 
   // data coverage of key oncology fields (helps decide what to complete first)

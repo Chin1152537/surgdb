@@ -181,13 +181,15 @@ export const NOT_ASSESSED = 'Not assessed'
 export const MODULE_BY_ID = Object.fromEntries(MODULES.map(m => [m.id, m]))
 
 // Which modules apply to this operation (auto by name, or added manually / already has data)
+// every procedure done in this operation (primary + additional), for module / add-on matching
+export const procNames = op => [op.operationName, ...(op.extraProcedures || []).map(x => x.name)].map(x => (x || '').trim()).filter(Boolean)
 export function modulesFor(op, settings = {}) {
   const off = settings.procModules || {}
-  const name = `${op.operationName || ''}`
+  const name = procNames(op).join(' + ')
   return MODULES.filter(m => off[m.id] !== false && (((m.match.test(name) && !(m.skipIf && m.skipIf.test(name))) || (m.subs || []).includes(op.subspecialty)) || (op.mod && op.mod[m.id] && Object.keys(op.mod[m.id]).length) || (op.modAdd || []).includes(m.id)))
 }
 export function addonsFor(op, settings = {}) {
-  const name = `${op.operationName || ''}`.toLowerCase(), mods = modulesFor(op, settings).map(m => m.id)
+  const name = procNames(op).join(' + ').toLowerCase(), mods = modulesFor(op, settings).map(m => m.id)
   return (settings.addonFields || []).filter(f => !f.archived && (f.scope === 'all' || (f.scope === 'module' && mods.includes(f.module)) || (f.scope === 'keyword' && f.keyword && name.includes(f.keyword.toLowerCase()))))
 }
 export const visible = (f, vals, op) => (!f.showIf || Object.entries(f.showIf).every(([k, v]) => vals?.[k] === v)) && (!f.showIfOp || Object.entries(f.showIfOp).every(([k, v]) => op?.[k] === v))

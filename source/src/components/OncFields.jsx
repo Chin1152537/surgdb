@@ -1,9 +1,12 @@
 import { Plus, Trash2, Info } from 'lucide-react'
-import { ONC_MODULES, DISEASE_FIELDS, REC_STATUS, REC_PATTERN, VITAL, DEATH_CAUSE, YN, SPECIAL, ENDPOINT_DEFS, lnAdequacy } from '../lib/oncology'
+import { ONC_MODULES, DISEASE_FIELDS, REC_STATUS, REC_PATTERN, VITAL, DEATH_CAUSE, YN, SPECIAL, ENDPOINT_DEFS, lnAdequacy, fieldShown, optionsFor, residualPatch, NO_RESIDUAL } from '../lib/oncology'
+import ComorbidityPicker from './ComorbidityPicker'
+import { cmLabel } from '../lib/constants'
 import { Field, Select } from './ui'
+import OtherInput, { OTHER, otherKey } from './OtherInput'
 
-export function FieldInput({ fd, value, onChange }) {
-  if (fd.type === 'select') return <Select value={value} onChange={onChange} options={fd.options} placeholder="— (missing) —" className={SPECIAL.includes(value) ? '!text-slate-500 italic' : ''} />
+export function FieldInput({ fd, value, onChange, options }) {
+  if (fd.type === 'select') return <Select value={value} onChange={onChange} options={options || fd.options} placeholder="— (missing) —" className={SPECIAL.includes(value) ? '!text-slate-500 italic' : ''} />
   if (fd.type === 'multi') {
     const v = Array.isArray(value) ? value : []
     return (
@@ -23,9 +26,10 @@ export function FieldInput({ fd, value, onChange }) {
 export function FieldGrid({ fields, values, set, cols = 'md:grid-cols-3' }) {
   return (
     <div className={`grid gap-3 ${cols}`}>
-      {fields.map(fd => (
+      {fields.filter(fd => fieldShown(fd, values)).map(fd => (
         <Field key={fd.key} label={`${fd.label}${fd.unit ? ` (${fd.unit})` : ''}${fd.required ? ' *' : ''}`} hint={fd.def} className={fd.type === 'multi' || fd.type === 'text' && fd.key.includes('regimen') ? 'md:col-span-3' : ''}>
-          <FieldInput fd={fd} value={values?.[fd.key]} onChange={v => set({ [fd.key]: v })} />
+          <FieldInput fd={fd} value={values?.[fd.key]} options={optionsFor(fd, values)} onChange={v => set(fd.key === 'residual' ? residualPatch(values || {}, v) : { [fd.key]: v, ...(fd.type === 'select' && v !== OTHER && values?.[otherKey(fd.key)] ? { [otherKey(fd.key)]: '' } : {}) })} />
+          {fd.type === 'select' && values?.[fd.key] === OTHER && <OtherInput label={fd.label} value={values?.[otherKey(fd.key)]} onChange={v => set({ [otherKey(fd.key)]: v })} />}
         </Field>
       ))}
     </div>
@@ -37,7 +41,7 @@ export function LnBadge({ a }) {
   return <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${tone}`}>{a.status}{a.group ? ` · ${a.group}` : ''}{a.min ? ` (benchmark ${a.approx ? '≈' : '≥'}${a.min})` : ''}{a.reason ? ` — ${a.reason}` : ''}</span>
 }
 
-export function OncologySection({ onc, setOnc, op = {} }) {
+export function OncologySection({ onc, setOnc, op = {}, setOp }) {
   const set = patch => setOnc({ ...onc, ...patch })
   const ds = DISEASE_FIELDS[onc.cancerType] || []
   const lnT = +onc.ln_total, lnP = +onc.ln_pos
@@ -47,6 +51,11 @@ export function OncologySection({ onc, setOnc, op = {} }) {
       {ONC_MODULES.map(m => (
         <section key={m.id}>
           <h4 className="mb-2 border-b border-slate-100 pb-1 text-sm font-semibold text-brand-700">{m.title}</h4>
+          {m.id === 'M01' && <div className="mb-3">
+            <div className="lbl mb-1">Comorbidities <span className="font-normal normal-case text-slate-400">— ข้อมูลเดียวกับ Underlying disease (แก้ที่นี่หรือในหน้าแรกก็ได้)</span></div>
+            {setOp ? <ComorbidityPicker value={op.comorbidities || []} onChange={v => setOp({ comorbidities: v })} /> : <div className="text-sm">{(op.comorbidities || []).map(cmLabel).join(', ') || '—'}</div>}
+          </div>}
+          {m.id === 'M05' && NO_RESIDUAL.includes(onc.residual) && <p className="mb-2 rounded-lg bg-violet-50 p-2 text-xs text-violet-800">ไม่มี residual tumor — ช่องวัดขนาด/grade/LVI/PNI ถูกซ่อนและตั้งเป็น N/A ให้แล้ว{onc.residual === NO_RESIDUAL[0] ? ' · TRG = 0 (complete response)' : ''} · ยังกรอก lymph nodes และ margin ได้ตามปกติ</p>}
           <FieldGrid fields={m.fields.filter(x => !['episode', 'intent', 'tumor_resected'].includes(x.key))} values={onc} set={set} />
           {m.id === 'M07' && (
             <p className="mt-2 text-xs text-slate-500">Derived: Negative LN = <b className="tnum">{onc.ln_total !== '' && onc.ln_total != null && onc.ln_pos !== '' && onc.ln_pos != null ? lnT - lnP : '–'}</b> · Lymph node ratio = <b className="tnum">{lnT ? (lnP / lnT).toFixed(3) : '–'}</b>{lnP > lnT ? <span className="ml-2 text-rose-600">Positive LN มากกว่า Total</span> : null}</p>

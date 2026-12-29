@@ -3,7 +3,7 @@ import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianG
 import { Ribbon, AlertTriangle, CalendarClock, Flag, Pencil, Info } from 'lucide-react'
 import { useDB } from '../lib/store'
 import { describe, fmt, rate } from '../lib/stats'
-import { CANCER_TYPES, oncDerived, kaplanMeier, ENDPOINT_DEFS, isCancerSuspect, guessCancerType } from '../lib/oncology'
+import { CANCER_TYPES, oncDerived, kaplanMeier, ENDPOINT_DEFS, isCancerSuspect, isCancerSuggestion, guessCancerType } from '../lib/oncology'
 import { Card, Kpi, Select, Modal, Empty, Tip, PALETTE } from '../components/ui'
 import { FollowUpSection } from '../components/OncFields'
 
@@ -22,7 +22,10 @@ export default function Oncology() {
   const years = [...new Set(all.map(o => o.year))].sort()
   const ops = all.filter(o => (!ct || o.onc.cancerType === ct) && (!yr || o.year === +yr))
   const idx = ops.filter(o => o.od.index)
-  const suspects = derived.filter(o => !o.onc?.isCancer && isCancerSuspect(o))
+  const suspects = derived.filter(isCancerSuggestion)
+  const dismissed = derived.filter(o => o.onc?.notCancer && !o.onc?.isCancer)
+  const [showDis, setShowDis] = useState(false)
+  const setNotCancer = (id, v) => actions.mutate(d => { const x = d.operations.find(y => y.id === id); x.onc = { ...(x.onc || {}), notCancer: v } }, `${v ? 'dismiss' : 'restore'} cancer suggestion ${id}`)
 
   const known = (arr, k) => arr.filter(o => o.od[k] !== null)
   const r0 = rate(ops.filter(o => o.od.r0 === 1).length, known(ops, 'r0').length)
@@ -62,10 +65,14 @@ export default function Oncology() {
           <div className="max-h-64 overflow-y-auto"><table className="w-full"><tbody>{suspects.map(o => (
             <tr key={o.id}><td className="td tnum whitespace-nowrap text-xs">{o.opDate}</td><td className="td"><div className="text-sm">{o.diagnosis}</div><div className="text-xs text-slate-500">{o.operationName} · {o.pathology}</div></td>
               <td className="td text-xs text-violet-700">{guessCancerType(o)}?</td>
-              <td className="td whitespace-nowrap"><button className="btn-ghost !py-1 text-xs" onClick={() => { actions.mutate(d => { const x = d.operations.find(y => y.id === o.id); x.onc = { ...(x.onc || {}), isCancer: true, cancerType: guessCancerType(o), episode: x.onc?.episode || 'Index (primary) operation' } }, `flag cancer ${o.id}`); go(`edit/${o.id}`) }}><Flag size={13} /> Flag & กรอกข้อมูล</button></td></tr>))}</tbody></table></div>
+              <td className="td whitespace-nowrap"><button className="btn-ghost !py-1 text-xs" onClick={() => { actions.mutate(d => { const x = d.operations.find(y => y.id === o.id); x.onc = { ...(x.onc || {}), isCancer: true, cancerType: guessCancerType(o), episode: x.onc?.episode || 'Index (primary) operation' } }, `flag cancer ${o.id}`); go(`edit/${o.id}`) }}><Flag size={13} /> Flag & กรอกข้อมูล</button> <button className="btn-ghost !py-1 text-xs text-slate-500" onClick={() => setNotCancer(o.id, true)}>ไม่ใช่ cancer</button></td></tr>))}</tbody></table></div>
         </Card>
       )}
 
+      {dismissed.length > 0 && <div className="text-xs text-slate-500">
+        <button className="underline" onClick={() => setShowDis(!showDis)}>{showDis ? 'ซ่อน' : 'แสดง'}รายการที่ระบุว่า “ไม่ใช่ cancer” ({dismissed.length})</button>
+        {showDis && <ul className="mt-1 space-y-1">{dismissed.map(o => <li key={o.id} className="flex flex-wrap items-center gap-2"><span>{o.opDate} · {o.diagnosis} · {o.operationName}</span><button className="btn-ghost !py-0.5 text-xs" onClick={() => setNotCancer(o.id, false)}>คืนเข้ารายการแนะนำ</button></li>)}</ul>}
+      </div>}
       <div className="card flex flex-wrap gap-2 p-3">
         <Select className="!w-60" value={ct} onChange={setCt} options={CANCER_TYPES} placeholder="ทุก cancer type" />
         <Select className="!w-28" value={yr} onChange={setYr} options={years.map(String)} placeholder="ทุกปี" />

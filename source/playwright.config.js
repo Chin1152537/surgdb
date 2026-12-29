@@ -9,7 +9,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: 'http://localhost:4173/',
     trace: 'retain-on-failure',
@@ -19,6 +19,11 @@ export default defineConfig({
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 900 } } },
     { name: 'iphone', use: { ...devices['iPhone 13'], browserName: 'chromium' } },
+    // Safari engine (WebKit) — on in CI (WEBKIT=1); not real iOS Safari, but the same rendering/JS/IndexedDB/crypto engine
+    ...(process.env.WEBKIT === '1' ? [
+      { name: 'webkit-desktop', use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 900 }, launchOptions: {} } },
+      { name: 'webkit-iphone', use: { ...devices['iPhone 13'], launchOptions: {} } },
+    ] : []),
   ],
   // serve the same build that gets deployed (dist-web)
   webServer: {

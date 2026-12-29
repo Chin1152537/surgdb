@@ -1,11 +1,11 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftRight, Send, Download as Inbox, Loader2, CheckCircle2, Smartphone, Tablet, Monitor, Pencil, ShieldCheck, AlertTriangle, KeyRound } from 'lucide-react'
 import { useDB } from '../lib/store'
 import { Card } from '../components/ui'
 import * as Drive from '../lib/driveEngine'
 import * as GD from '../lib/gdrive'
 import { useDrive, ago as ago2 } from '../components/DriveBadge'
-import { Cloud, CloudOff, RefreshCw, Settings2, Trash2 } from 'lucide-react'
+import { Cloud, CloudOff, RefreshCw, Settings2, Trash2, History, Undo2, Crown } from 'lucide-react'
 
 function DriveCard({ security, device }) {
   const s = useDrive(), g = device?.gdrive || {}
@@ -78,11 +78,28 @@ export default function SyncPage({ embedded }) {
       setMsg(r === 'shared' ? 'ส่งไฟล์แล้ว — เปิดไฟล์นี้ในอีกเครื่อง (Settings → Sync → รับข้อมูล)' : r === 'cancel' ? '' : 'บันทึกไฟล์แล้ว — ส่งไฟล์ให้อีกเครื่อง (AirDrop / Files / USB) แล้วเปิดใน Settings → Sync ของเครื่องนั้น')
     } catch (x) { setErr(String(x.message || x)) } finally { setBusy('') }
   }
-  const receive = async (env, pw) => {
+  const receive = async (env, pw, force) => {
     setBusy('recv'); setErr(''); setMsg(''); setRep(null)
-    try { const r = await security.importSync(env, pw); setRep(r); setPending(null); setPass('') }
-    catch (x) { if (x.code === 'NEED_PASS') setPending(env); else setErr(String(x.message || x)) }
+    try { const r = await security.importSync(env, pw, { force }); setRep(r); setPending(null); setPass(''); loadSnaps() }
+    catch (x) {
+      if (x.code === 'NEED_PASS') setPending(env)
+      else if (x.code === 'MASS_DELETE') { if (confirm(`${x.message}\n\nOK = ยืนยันการลบตามเครื่องนั้น (มี snapshot ให้ย้อนกลับได้)\nCancel = ไม่รับไฟล์นี้`)) { setBusy(''); return receive(env, pw, true) } setMsg('ไม่ได้รับไฟล์นี้ — ข้อมูลเครื่องนี้ไม่เปลี่ยน') }
+      else setErr(String(x.message || x))
+    }
     finally { setBusy('') }
+  }
+  const [snaps, setSnaps] = useState([])
+  const loadSnaps = () => security.listSnapshots().then(setSnaps).catch(() => { })
+  useEffect(() => { loadSnaps() }, [])
+  const undo = async x => {
+    if (!confirm(`ย้อนข้อมูลเครื่องนี้กลับไปเป็น ${new Date(x.at).toLocaleString()} (${x.label}, ${x.n} เคส)?\n\nมีผลเฉพาะเครื่องนี้ ถ้าต้องการให้เครื่องอื่นตามด้วย ให้กด “ใช้ข้อมูลเครื่องนี้เป็นหลัก” ต่อ`)) return
+    setBusy('undo'); setErr('')
+    try { await security.undoToSnapshot(x.id); setMsg('ย้อนกลับแล้ว (เฉพาะเครื่องนี้)'); loadSnaps() } catch (e) { setErr(String(e.message || e)) } finally { setBusy('') }
+  }
+  const master = async () => {
+    if (!confirm(`ใช้ข้อมูลเครื่องนี้ (${db?.operations?.length ?? ''} เคส) เป็นหลัก?\n\nเครื่องอื่นจะถูกแทนที่ด้วยข้อมูลของเครื่องนี้ในการ sync ครั้งถัดไป การแก้ไขที่ยังไม่ได้ sync บนเครื่องอื่นจะหาย (แต่ละเครื่องเก็บ snapshot ไว้ให้ย้อนกลับได้)`)) return
+    setBusy('master'); setErr('')
+    try { await security.makeMaster(); if (Drive.getState().status !== 'off') await Drive.push(); setMsg('ตั้งเป็นเครื่องหลักแล้ว — เครื่องอื่นจะตามเครื่องนี้เมื่อ sync (ถ้าใช้ไฟล์ ให้กด “ส่งข้อมูลไปอีกเครื่อง”)'); loadSnaps() } catch (e) { setErr(String(e.message || e)) } finally { setBusy('') }
   }
   const onFile = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return
@@ -126,6 +143,21 @@ export default function SyncPage({ embedded }) {
         {rep.passChanged && <p className="mt-2 text-xs text-amber-800">รหัสผ่าน / recovery key ถูกเปลี่ยนจากเครื่องนั้น — ครั้งหน้าใช้<b>รหัสผ่านใหม่</b>ปลดล็อกเครื่องนี้</p>}
         <p className="mt-2 text-xs text-slate-600">ถ้าแก้ไขข้อมูลในเครื่องนี้ด้วย ให้ส่งกลับไปอีกเครื่อง (ข้อ 1) เพื่อให้ทั้งสองเครื่องตรงกัน</p>
       </div>}
+
+      <Card title={<span className="flex items-center gap-2"><History size={16} /> กู้คืนและแก้ปัญหา sync</span>} subtitle="ระบบเก็บสำเนา (เข้ารหัส) ของเครื่องนี้ไว้ก่อน sync ทุกครั้งที่ข้อมูลเปลี่ยน">
+        {snaps.length ? <ul className="divide-y divide-slate-100 text-sm">
+          {snaps.map(x => <li key={x.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <span><b>{new Date(x.at).toLocaleString()}</b> · {x.label} <span className="text-xs text-slate-500">· {x.n} เคส{x.deleted ? ` · sync นั้นลบ ${x.deleted}` : ''}{x.added ? ` · เพิ่ม ${x.added}` : ''}</span></span>
+            <button className="btn-ghost !py-1 text-xs" disabled={!!busy} onClick={() => undo(x)}><Undo2 size={13} /> ย้อนกลับไปจุดนี้</button>
+          </li>)}
+        </ul> : <p className="text-sm text-slate-500">ยังไม่มี — จะเริ่มเก็บเมื่อมีการ sync ที่เปลี่ยนข้อมูล</p>}
+        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+          <div className="font-semibold text-amber-900">ใช้ข้อมูลเครื่องนี้เป็นหลัก</div>
+          <p className="mt-0.5 text-xs text-amber-900">ใช้เมื่อข้อมูลในเครื่องนี้ถูกต้อง แต่เครื่องอื่นเพี้ยน — เครื่องอื่นทุกเครื่องจะเปลี่ยนให้ตรงกับเครื่องนี้ในการ sync ครั้งถัดไป</p>
+          <button className="btn mt-2 bg-amber-600 text-white hover:bg-amber-700" disabled={!!busy} onClick={master}>{busy === 'master' ? <Loader2 className="animate-spin" size={15} /> : <Crown size={15} />} ใช้ข้อมูลเครื่องนี้เป็นหลัก</button>
+          {db?.sync?.epoch && <p className="mt-1 text-[11px] text-amber-800">เครื่องหลักล่าสุด: “{db.sync.epoch.name}” เมื่อ {new Date(db.sync.epoch.at).toLocaleString()}</p>}
+        </div>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="เครื่องนี้">

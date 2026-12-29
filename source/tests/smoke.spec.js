@@ -2,6 +2,7 @@
 // Goal: catch white screens / crashes before they are deployed. Synthetic data only.
 import { test, expect } from '@playwright/test'
 
+const DBN = process.env.STAGING === '1' ? 'surgical-db-staging' : 'surgical-db' // test build keeps its own database
 const PASS = 'CI-test passphrase 2026'
 const ROUTES = ['dashboard', 'registry', 'new', 'quick', 'analytics', 'oncology', 'scan', 'competency', 'export', 'settings', 'settings/fields', 'settings/sync', 'classic']
 const CRASH = 'text=หน้านี้เกิดข้อผิดพลาด' // ErrorBoundary screen
@@ -43,7 +44,7 @@ async function sweepRoutes(page, errs) {
 }
 
 test('desktop: sign up → every page → save case → export → log out → unlock', async ({ page }, info) => {
-  test.skip(info.project.name !== 'desktop')
+  test.skip(!info.project.name.endsWith('desktop'))
   const errs = watch(page)
   await signUp(page, 'demo')
   await sweepRoutes(page, errs)
@@ -100,7 +101,7 @@ test('desktop: sign up → every page → save case → export → log out → u
 })
 
 test('iPhone: sign up empty → quick entry with module → every page', async ({ page }, info) => {
-  test.skip(info.project.name !== 'iphone')
+  test.skip(!info.project.name.endsWith('iphone'))
   const errs = watch(page)
   await signUp(page, 'empty')
 
@@ -121,7 +122,7 @@ test('iPhone: sign up empty → quick entry with module → every page', async (
 })
 
 test('boot: app shell + version.json + service worker file are served', async ({ page, request }, info) => {
-  test.skip(info.project.name !== 'desktop')
+  test.skip(!info.project.name.endsWith('desktop'))
   for (const f of ['version.json', 'sw.js', 'manifest.webmanifest']) {
     const r = await request.get(f); expect(r.ok(), f).toBeTruthy()
   }
@@ -133,18 +134,18 @@ test('boot: app shell + version.json + service worker file are served', async ({
 })
 
 test('iPhone: Drive sync expired → visible reconnect banner (no sidebar on phones)', async ({ page }, info) => {
-  test.skip(info.project.name !== 'iphone')
+  test.skip(!info.project.name.endsWith('iphone'))
   const errs = watch(page)
   await signUp(page, 'empty')
   // simulate a device that had Drive sync on, but whose Google token has expired
-  await page.evaluate(() => new Promise((res, rej) => {
-    const r = indexedDB.open('surgical-db', 1)
+  await page.evaluate(DBN => new Promise((res, rej) => {
+    const r = indexedDB.open(DBN, 1)
     r.onsuccess = () => {
       const st = r.result.transaction('kv', 'readwrite').objectStore('kv'), g = st.get('device')
       g.onsuccess = () => { const d = g.result; d.gdrive = { ...(d.gdrive || {}), enabled: true, email: 'ci@example.com' }; st.put(d, 'device').onsuccess = res }
       g.onerror = rej
     }
-  }))
+  }), DBN)
   await page.reload()
   const pw = page.getByPlaceholder('รหัสผ่าน', { exact: true })
   await pw.fill(PASS); await pw.press('Enter')

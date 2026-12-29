@@ -3,7 +3,7 @@ import { Zap, Check, UserCheck, Pencil, Sparkles, BookmarkPlus, Search } from 'l
 import { useDB } from '../lib/store'
 import { SUBSPECIALTIES, URGENCY, APPROACHES, ANESTHESIA } from '../lib/constants'
 import { getTemplate, applyTemplate, frequentProcs, tplKey, templateFrom, TPL_LABEL } from '../lib/templates'
-import { blankOp } from './OperationForm'
+import { blankOp, ExtraProcs } from './OperationForm'
 import ComorbidityPicker from '../components/ComorbidityPicker'
 import QuickScan from '../components/QuickScan'
 import TodayCases from '../components/TodayCases'
@@ -52,7 +52,7 @@ export default function QuickEntry() {
     if (!st.hn.trim()) return setErr('ใส่ HN')
     if (!op.operationName.trim()) return setErr('เลือกหัตถการ')
     if (!op.opDate || op.opDate > today()) return setErr('วันที่ไม่ถูกต้อง')
-    const clean = { ...op, age: op.age === '' ? null : +op.age, anesthesia: op.anesthesia || null, surgeons: [{ surgeonId: me?.id || 'S-001', role: st.role }], myRole: st.role, primarySurgeonText: st.role !== 'Primary' ? st.primaryText : '', quickEntry: true, ...(scanned ? { source: 'op-note-scan' } : fromCal ? { source: 'calendar' } : {}) }
+    const clean = { ...op, extraProcedures: (op.extraProcedures || []).map(x => ({ name: (x.name || '').trim(), role: x.role || '' })).filter(x => x.name), age: op.age === '' ? null : +op.age, anesthesia: op.anesthesia || null, surgeons: [{ surgeonId: me?.id || 'S-001', role: st.role }], myRole: st.role, primarySurgeonText: st.role !== 'Primary' ? st.primaryText : '', quickEntry: true, ...(scanned ? { source: 'op-note-scan' } : fromCal ? { source: 'calendar' } : {}) }
     const id = actions.saveOperation({ op: clean, patient: { id: knownPt?.id, hn: st.hn.trim(), name: st.name, sex: op.sex }, complications: [] })
     if (fromCal && !fromCal.demo) actions.setSettings({ calStatus: { ...(db.settings.calStatus || {}), [fromCal.key]: { s: 'done', d: fromCal.date, op: id } } })
     setFromCal(null)
@@ -132,6 +132,8 @@ export default function QuickEntry() {
             </>}
         </Row>
         {op.operationName && <>
+          <datalist id="qe-op-list">{allNames.map(n => <option key={n} value={n} />)}</datalist>
+          <ExtraProcs list={op.extraProcedures || []} onChange={v => setOp({ extraProcedures: v })} myRole={st.role} listId="qe-op-list" />
           {applied && applied.fields?.length > 0 && <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"><Sparkles size={14} className="mt-0.5 shrink-0" /> {applied._saved ? 'ใช้ template ที่บันทึกไว้' : `ใช้ค่าจากเคสล่าสุดของหัตถการนี้ (${applied._from})`}: {applied.fields.map(f => `${TPL_LABEL[f]} = ${op[f] === true ? 'Yes' : op[f] === false ? 'No' : op[f]}`).join(' · ')} — แก้ได้ด้านล่าง</p>}
           <Row label="Unit"><select className="inp" value={op.subspecialty} onChange={e => setOp({ subspecialty: e.target.value })}><option value="">—</option>{SUBSPECIALTIES.map(s => <option key={s}>{s}</option>)}</select></Row>
           <Row label="Elective / Emergency"><Chips value={op.urgency} options={URGENCY} onChange={v => setOp({ urgency: v })} size="lg" /></Row>

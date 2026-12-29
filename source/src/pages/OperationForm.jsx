@@ -11,6 +11,11 @@ import { SUBSPECIALTIES, SEX, ASA, URGENCY, APPROACHES, ANESTHESIA, SURGEON_ROLE
 import { Card, Field, Select, YesNo, CDBadge } from '../components/ui'
 import { CANCER_TYPES, isCancerSuspect, guessCancerType, guessResected } from '../lib/oncology'
 import { OncologySection, FollowUpSection } from '../components/OncFields'
+import { ScanButton } from '../components/ScanSheet'
+import OtherInput from '../components/OtherInput'
+import { OP_FIELDS } from '../lib/opNoteParser'
+import { allOncVars } from '../lib/oncology'
+const ONC_VARS = Object.fromEntries(allOncVars().map(v => [v.key, v]))
 
 const BASE_STEPS = ['Patient', 'Operation', 'Operative details', 'Postoperative outcomes', 'เฉพาะหัตถการ']
 const ONC_STEPS = ['Oncology (pathology, staging, adjuvant)', 'Recurrence & survival']
@@ -104,7 +109,7 @@ export default function OperationForm({ editId }) {
     const e = validate()
     if (Object.keys(e).length) { const first = Object.keys(e)[0]; const st = ['hn', 'sex', 'age', 'bmi', 'diagnosis'].includes(first) ? 0 : ['opDate', 'subspecialty', 'operationName', 'urgency', 'approach', 'surgeons', 'cancerType'].includes(first) ? 1 : ['opTime', 'ebl'].includes(first) ? 2 : 3; setStep(st); return }
     const num = v => v === '' || v === null || v === undefined ? null : +v
-    const clean = { ...op, surgeons: (op.surgeons || []).filter(x => x.surgeonId), age: num(op.age), bmi: num(op.bmi), opTime: num(op.opTime), ebl: num(op.ebl), los: num(op.los), myRole, mortality30d: op.mortality30d || mx === 'V' }
+    const clean = { ...op, extraProcedures: (op.extraProcedures || []).map(x => ({ name: (x.name || '').trim(), role: x.role || '' })).filter(x => x.name), surgeons: (op.surgeons || []).filter(x => x.surgeonId), age: num(op.age), bmi: num(op.bmi), opTime: num(op.opTime), ebl: num(op.ebl), los: num(op.los), myRole, mortality30d: op.mortality30d || mx === 'V' }
     delete clean.cxs
     const id = actions.saveOperation({ op: clean, patient: { id: knownPt?.id || patient.id, hn: patient.hn.trim(), name: patient.name, sex: op.sex, ...(isCancer ? { fu } : {}) }, complications: cxs })
     clearTimeout(t.current); actions.setDraft(draftKey, null)
@@ -143,6 +148,34 @@ export default function OperationForm({ editId }) {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
         <Card>
+          {[0, 1, 2, 5].includes(step) && (step !== 5 || isCancer) && (
+            <div className="-mt-1 mb-3 flex flex-wrap items-center justify-end gap-2 border-b border-slate-100 pb-2">
+              <span className="mr-auto text-xs text-slate-400">{step === 5 ? 'มี pathology report? ให้ระบบอ่านแล้วเติมให้' : 'มี op note? ให้ระบบอ่านแล้วเติมให้'}</span>
+              {step === 5
+                ? <ScanButton kind="path" current={k => (k === '_hn' ? patient.hn : onc[k])} onApply={items => {
+                    const p = {}; let hn
+                    for (const x of items) {
+                      if (x.key === '_hn') { hn = String(x.value).trim(); continue }
+                      const t = ONC_VARS[x.key]?.type; p[x.key] = t === 'number' || t === 'int' ? +x.value : x.value
+                      if (x.key === 'differentiation' && onc.cancerType === 'Breast cancer') { const g = String(x.value).match(/G([1-3])/); if (g) p.br_grade = `Grade ${g[1]}` } // breast: Nottingham grade
+                    }
+                    setOnc({ ...onc, ...p }); if (hn) setPt({ hn })
+                    setSavedMsg(`เติมจาก pathology report ${items.length} ค่า — ตรวจทานก่อนบันทึก`)
+                  }} />
+                : <ScanButton kind="opnote" current={k => { if (k === '_hn') return patient.hn; const fd = OP_FIELDS[k]; if (!fd || fd.append) return undefined; return fd.onc ? onc[fd.onc] : op[k] }} onApply={items => {
+                    const p = {}, oc = {}; let hn
+                    for (const x of items) {
+                      if (x.key === '_hn') { hn = String(x.value).trim(); continue }
+                      const fd = OP_FIELDS[x.key]; if (!fd || fd.infoOnly) continue
+                      if (fd.onc) oc[fd.onc] = +x.value
+                      else if (fd.append) p[fd.append] = [op[fd.append], `[Op note] ${x.value}`].filter(Boolean).join('\n')
+                      else p[x.key] = fd.bool ? x.value === 'Yes' : fd.type === 'int' ? +x.value : x.value
+                    }
+                    setOp({ ...p, ...(Object.keys(oc).length ? { onc: { ...onc, ...oc } } : {}) }); if (hn) setPt({ hn })
+                    setErrors({}); setSavedMsg(`เติมจาก op note ${items.length} ค่า — ตรวจทานก่อนบันทึก`)
+                  }} />}
+            </div>
+          )}
           {step === 0 && (
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="HN / Patient ID *" error={err('hn')} hint="Identifier เก็บแยกจาก research dataset"><input className="inp font-mono" value={patient.hn} onChange={e => setPt({ hn: e.target.value })} onBlur={() => { if (knownPt) { if (!patient.name) setPt({ name: knownPt.name, fu: structuredClone(knownPt.fu || {}) }); if (!op.sex) setOp({ sex: knownPt.sex }); const prev = [...db.operations].filter(o => o.patientId === knownPt.id && o.id !== editId && o.comorbidities?.length).sort((a, b) => (a.opDate < b.opDate ? 1 : -1))[0]; if (prev && !(op.comorbidities || []).length) { setOp({ comorbidities: [...prev.comorbidities] }); setCmPrior(true) } } }} /></Field>
@@ -174,6 +207,7 @@ export default function OperationForm({ editId }) {
                 {op.operationName?.trim() && <button type="button" className="mt-1 text-xs text-slate-500 underline" onClick={() => { actions.setSettings({ procTemplates: { ...(db.settings.procTemplates || {}), [tplKey(op.operationName)]: { name: op.operationName.trim(), fields: templateFrom(op) } } }); setTplNote('บันทึกเป็น template แล้ว — ครั้งหน้าเลือกหัตถการนี้ ระบบเติม Unit/Urgency/Approach/Anesthesia/Wound/Drain ให้') }}>บันทึกค่าปัจจุบันเป็น template ของหัตถการนี้</button>}
               </Field>
               <datalist id="op-list">{opNames.map(n => <option key={n} value={n} />)}</datalist>
+              <ExtraProcs list={op.extraProcedures || []} onChange={v => setOp({ extraProcedures: v })} myRole={myRole} />
               <div className={`rounded-lg border p-3 md:col-span-3 ${isCancer ? 'border-violet-300 bg-violet-50/60' : 'border-slate-200'}`}>
                 <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={isCancer} onChange={e => setOnc({ ...onc, isCancer: e.target.checked, cancerType: onc.cancerType || (e.target.checked ? guessCancerType(op) : ''), episode: onc.episode || 'Index (primary) operation' })} /> Cancer case — เปิดบันทึก Oncological outcome (เพิ่ม 2 ขั้นตอน)</label>
                 {!isCancer && isCancerSuspect(op) && <p className="mt-1 text-xs text-violet-700">Diagnosis/pathology ดูเหมือนเป็นมะเร็ง — ติ๊กเพื่อบันทึก oncological outcome</p>}
@@ -185,8 +219,8 @@ export default function OperationForm({ editId }) {
                   {(onc.tumor_resected || guessResected(op)) === 'No' && <p className="text-xs text-slate-600 md:col-span-2">ไม่ได้ resect primary tumor → ไม่ต้องกรอก pathology / LN / margin ใน step 6 (กรอกเฉพาะ staging ทางคลินิกและ follow-up ได้) · ถ้าเป็น diverting stoma ก่อนผ่าตัดจริง แนะนำ episode = “Diverting / non-resectional procedure” แล้วให้ operation ที่ resect เป็น Index</p>}
                 </div>}
               </div>
-              <Field label="Surgical approach *" error={err('approach')}><Select value={op.approach} onChange={v => setOp({ approach: v })} options={APPROACHES} /></Field>
-              <Field label="Anesthesia"><Select value={op.anesthesia} onChange={v => setOp({ anesthesia: v })} options={ANESTHESIA} /></Field>
+              <Field label="Surgical approach *" error={err('approach')}><Select value={op.approach} onChange={v => setOp({ approach: v, ...(v !== 'Other' ? { approach_other: '' } : {}) })} options={APPROACHES} />{op.approach === 'Other' && <OtherInput label="Surgical approach" value={op.approach_other} onChange={v => setOp({ approach_other: v })} />}</Field>
+              <Field label="Anesthesia"><Select value={op.anesthesia} onChange={v => setOp({ anesthesia: v, ...(v !== 'Other' ? { anesthesia_other: '' } : {}) })} options={ANESTHESIA} />{op.anesthesia === 'Other' && <OtherInput label="Anesthesia" value={op.anesthesia_other} onChange={v => setOp({ anesthesia_other: v })} />}</Field>
               <div />
               <div className="md:col-span-3">
                 <span className="lbl">Surgeons (Primary / Assistant) *</span>
@@ -267,7 +301,7 @@ export default function OperationForm({ editId }) {
               <ModuleFields op={op} setOp={setOp} settings={db.settings} />
             </div>
           )}
-          {step === 5 && isCancer && <OncologySection onc={onc} setOnc={setOnc} op={op} />}
+          {step === 5 && isCancer && <OncologySection onc={onc} setOnc={setOnc} op={op} setOp={setOp} />}
           {step === 6 && isCancer && <FollowUpSection onc={onc} setOnc={setOnc} fu={fu} setFu={setFu} opDate={op.opDate} />}
           <div className="mt-6 flex justify-between border-t border-slate-100 pt-4">
             <button className="btn-ghost" disabled={step === 0} onClick={() => setStep(step - 1)}><ChevronLeft size={15} /> ก่อนหน้า</button>
@@ -281,7 +315,7 @@ export default function OperationForm({ editId }) {
               <div className="flex justify-between"><dt className="text-slate-500">Patient</dt><dd className="font-mono">{patient.hn || '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Date</dt><dd>{op.opDate}</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-slate-500">U/D</dt><dd className="text-right">{(op.comorbidities || []).length ? op.comorbidities.join(', ') : '—'}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-slate-500">Operation</dt><dd className="text-right">{op.operationName || '—'}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-slate-500">Operation</dt><dd className="text-right">{op.operationName || '—'}{(op.extraProcedures || []).filter(x => x.name?.trim()).map((x, i) => <div key={i} className="text-xs text-slate-500">+ {x.name}{x.role ? ` (${x.role})` : ''}</div>)}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Complications</dt><dd>{cxs.length}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Highest CD</dt><dd><CDBadge grade={mx} /></dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Major (≥IIIa)</dt><dd>{mx && ['IIIa', 'IIIb', 'IVa', 'IVb', 'V'].includes(mx) ? 'Yes' : 'No'}</dd></div>
@@ -295,13 +329,32 @@ export default function OperationForm({ editId }) {
   )
 }
 
+// BMI fills in by itself as soon as weight and height are both plausible
+export const bmiOf = (w, h) => (+w >= 2 && +w <= 400 && +h >= 40 && +h <= 250 ? +(w / (h / 100) ** 2).toFixed(1) : null)
 function BmiCalc({ onCalc }) {
   const [w, setW] = useState(''), [h, setH] = useState('')
+  const upd = (nw, nh) => { const b = bmiOf(nw, nh); if (b !== null) onCalc(b) }
   return (
-    <div className="grid grid-cols-3 items-end gap-2 md:col-span-3 md:w-2/3">
-      <Field label="Weight (kg)"><input type="number" className="inp" value={w} onChange={e => setW(e.target.value)} /></Field>
-      <Field label="Height (cm)"><input type="number" className="inp" value={h} onChange={e => setH(e.target.value)} /></Field>
-      <button className="btn-ghost justify-center" disabled={!w || !h} onClick={() => onCalc(+(w / (h / 100) ** 2).toFixed(1))}>คำนวณ BMI</button>
+    <div className="grid grid-cols-2 items-end gap-2 md:col-span-3 md:w-1/2">
+      <Field label="Weight (kg)"><input type="number" inputMode="decimal" className="inp" value={w} onChange={e => { setW(e.target.value); upd(e.target.value, h) }} /></Field>
+      <Field label="Height (cm)"><input type="number" inputMode="decimal" className="inp" value={h} onChange={e => { setH(e.target.value); upd(w, e.target.value) }} /></Field>
+    </div>
+  )
+}
+
+// additional procedures done in the same operation (one case, several procedures)
+export function ExtraProcs({ list, onChange, myRole, listId = 'op-list' }) {
+  const set = (i, p) => onChange(list.map((x, j) => (j === i ? { ...x, ...p } : x)))
+  return (
+    <div className="md:col-span-3">
+      {list.map((x, i) => (
+        <div key={i} className="mb-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2">
+          <Field label={`Additional procedure ${i + 1}`}><input className="inp" list={listId} value={x.name || ''} onChange={e => set(i, { name: e.target.value })} placeholder="เช่น Diverting loop ileostomy" /></Field>
+          <Field label="Role"><Select className="!w-36" value={x.role || ''} onChange={v => set(i, { role: v })} options={SURGEON_ROLES} placeholder={`เหมือนเคส${myRole ? ` (${myRole})` : ''}`} /></Field>
+          <button type="button" aria-label="ลบ procedure นี้" className="btn-ghost mb-0.5 text-rose-600" onClick={() => onChange(list.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+        </div>
+      ))}
+      <button type="button" className="btn-ghost text-sm" onClick={() => onChange([...list, { name: '', role: '' }])}><Plus size={14} /> เพิ่ม procedure ในการผ่าตัดเดียวกัน</button>
     </div>
   )
 }

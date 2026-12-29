@@ -25,6 +25,9 @@ export function buildDerived(db) {
     d.patient = ptById[o.patientId] || {}
     d.sex = o.sex || d.patient.sex
     d.procedureIds = o.procedureOverride?.length ? o.procedureOverride : matchCatalog(o, db.catalog)
+    // additional procedures in the same operation: each earns logbook credit (own role if given, else the case role)
+    d.procCredits = [{ ids: d.procedureIds, role: null }, ...(o.extraProcedures || []).filter(x => x.name?.trim()).map(x => ({ ids: matchCatalog({ ...o, operationName: x.name }, db.catalog), role: x.role || null, name: x.name }))]
+    d.allProcIds = [...new Set(d.procCredits.flatMap(c => c.ids))]
     return d
   }).sort((a, b) => (b.opDate || '').localeCompare(a.opDate || ''))
 }
@@ -37,11 +40,11 @@ export function applyFilter(ops, f) {
     (!f.month || o.month === +f.month) &&
     (!f.subspecialty || o.subspecialty === f.subspecialty) &&
     (!f.surgeon || (o.surgeons || []).some(s => s.surgeonId === f.surgeon)) &&
-    (!f.procedure || (o.procedureIds || []).includes(f.procedure)) &&
+    (!f.procedure || (o.allProcIds || o.procedureIds || []).includes(f.procedure)) &&
     (!f.urgency || o.urgency === f.urgency) &&
     (!f.approach || o.approach === f.approach) &&
     (!f.role || o.myRole === f.role) &&
-    (!q || [o.id, o.operationName, o.diagnosis, o.patient?.hn, o.patient?.name, o.patient?.studyId, o.pathology].some(x => (x || '').toLowerCase().includes(q)))
+    (!q || [o.id, o.operationName, ...(o.extraProcedures || []).map(x => x.name), o.diagnosis, o.patient?.hn, o.patient?.name, o.patient?.studyId, o.pathology].some(x => (x || '').toLowerCase().includes(q)))
   )
 }
 

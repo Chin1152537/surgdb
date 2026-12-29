@@ -1,3 +1,4 @@
+import { STAGING } from './staging'
 // ── Google Drive (appDataFolder) transport for device sync ──
 // Each device writes ONLY its own file "surgdb-<deviceId>.json" (an encrypted sync envelope); every device
 // reads the other devices' files and merges them. No write conflicts, no server of our own.
@@ -11,6 +12,8 @@ export const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readon
 export const calOn = () => { try { return localStorage.getItem('surgdb-cal-on') === '1' } catch { return false } }
 const scopes = () => [SCOPE, ...(calOn() ? [CAL_SCOPE] : [])].join(' ')
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3'
+// Drive sync files: the test build uses its own name so real and test files never see each other, even on one Google account
+export const FILE_PREFIX = STAGING ? 'surgdbtest-' : 'surgdb-'
 const TK = 'surgdb-gd-token', ST = 'surgdb-gd-state', INTENT = 'surgdb-gd-intent'
 
 export const redirectUri = () => location.origin + location.pathname
@@ -19,10 +22,17 @@ const isIOSStandalone = () => navigator.standalone === true || (window.matchMedi
 
 // ── token handling ──
 function parseHash(h) { const p = new URLSearchParams(h.replace(/^#/, '')); return p.get('access_token') || p.get('error') ? Object.fromEntries(p) : null }
-function saveToken(p) { const t = { token: p.access_token, scope: p.scope || '', exp: Date.now() + (+p.expires_in || 3600) * 1000 - 60000 }; sessionStorage.setItem(TK, JSON.stringify(t)); return t }
-export function getToken() { try { const t = JSON.parse(sessionStorage.getItem(TK) || 'null'); return t && t.exp > Date.now() ? t.token : null } catch { return null } }
-export function hasScope(sc) { try { const t = JSON.parse(sessionStorage.getItem(TK) || 'null'); return !!(t && t.exp > Date.now() && (t.scope || '').split(' ').includes(sc)) } catch { return false } }
-export function clearToken() { sessionStorage.removeItem(TK) }
+// the short-lived access token (≤1 h) is kept in localStorage so that iOS closing the home-screen app
+// does not force a new Google sign-in within the hour; it is dropped as soon as it expires
+function readTok() { try { const t = JSON.parse(localStorage.getItem(TK) || sessionStorage.getItem(TK) || 'null'); if (t && t.exp > Date.now()) return t; localStorage.removeItem(TK); sessionStorage.removeItem(TK) } catch { } return null }
+function saveToken(p) { const t = { token: p.access_token, scope: p.scope || '', exp: Date.now() + (+p.expires_in || 3600) * 1000 - 60000 }; try { localStorage.setItem(TK, JSON.stringify(t)) } catch { sessionStorage.setItem(TK, JSON.stringify(t)) } return t }
+export function getToken() { return readTok()?.token || null }
+export function hasScope(sc) { return (readTok()?.scope || '').split(' ').includes(sc) }
+export function clearToken() { try { localStorage.removeItem(TK) } catch { } sessionStorage.removeItem(TK) }
+// called right before the app navigates away to Google (iOS home-screen app), so it can come back unlocked
+let beforeRedirect = null
+export const setBeforeRedirect = fn => { beforeRedirect = fn }
+const go = url => { Promise.resolve(beforeRedirect?.()).catch(() => { }).finally(() => location.assign(url)); return new Promise(() => { }) }
 export const takeIntent = () => { const v = sessionStorage.getItem(INTENT); sessionStorage.removeItem(INTENT); return v }
 export const peekIntent = () => sessionStorage.getItem(INTENT)
 
@@ -53,9 +63,9 @@ export function signIn(clientId, { intent, hint, forceRedirect } = {}) {
   if (!clientId) return Promise.reject(new Error('ยังไม่ได้ตั้งค่า Google Client ID'))
   if (intent) sessionStorage.setItem(INTENT, intent)
   const url = authUrl(clientId, { hint })
-  if (forceRedirect || isIOSStandalone()) { location.assign(url); return new Promise(() => { }) }
+  if (forceRedirect || isIOSStandalone()) return go(url)
   const w = window.open(url, 'surgdb-gd', 'width=480,height=640')
-  if (!w) { location.assign(url); return new Promise(() => { }) }
+  if (!w) return go(url)
   return new Promise((res, rej) => {
     const st = sessionStorage.getItem(ST)
     const on = e => {
@@ -83,7 +93,7 @@ export async function api(url, opt = {}) {
   return r
 }
 export async function listDeviceFiles() {
-  const q = encodeURIComponent("name contains 'surgdb-' and trashed = false")
+  const q = encodeURIComponent(`name contains '${FILE_PREFIX}' and trashed = false`)
   const r = await api(`${API}/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime,size,appProperties)&pageSize=100`)
   return (await r.json()).files || []
 }
@@ -94,7 +104,7 @@ export async function upload(env, fileId) {
     const r = await api(`${UP}/files/${fileId}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body })
     return r.json()
   }
-  const meta = { name: `surgdb-${env.from}.json`, parents: ['appDataFolder'], appProperties: { device: env.from, deviceName: (env.fromName || '').slice(0, 60) } }
+  const meta = { name: `${FILE_PREFIX}${env.from}.json`, parents: ['appDataFolder'], appProperties: { device: env.from, deviceName: (env.fromName || '').slice(0, 60) } }
   const b = 'surgdb' + Math.random().toString(36).slice(2)
   const mp = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`
   const r = await api(`${UP}/files?uploadType=multipart&fields=id,modifiedTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: mp })

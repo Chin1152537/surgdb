@@ -19,13 +19,38 @@ const M = ['M0', 'M1', 'M1a', 'M1b', 'M1c']
 const STAGE = ['0', 'I', 'IA', 'IB', 'II', 'IIA', 'IIB', 'IIC', 'III', 'IIIA', 'IIIB', 'IIIC', 'IV', 'IVA', 'IVB', 'IVC']
 const MARGIN = ['Negative', 'Positive', ...SPECIAL]
 
+// residual tumor in the resected specimen — "no residual" hides tumor-measurement fields and sets them to N/A
+export const NO_RESIDUAL = ['No residual tumor — after neoadjuvant therapy (pCR)', 'No residual tumor — after prior excision / biopsy']
+export const RESIDUAL = ['Present', ...NO_RESIDUAL, UNK, NR]
+// breast histologic types (WHO Classification of Breast Tumours, 5th ed.; NCCN favourable / special histologies included)
+export const BREAST_HISTOLOGY = [
+  'Invasive breast carcinoma NST', 'Invasive breast carcinoma NST with medullary pattern', 'Invasive lobular carcinoma', 'Invasive lobular carcinoma — pleomorphic', 'Mixed NST and lobular carcinoma',
+  'Tubular carcinoma', 'Cribriform carcinoma', 'Mucinous carcinoma', 'Mucinous cystadenocarcinoma', 'Invasive micropapillary carcinoma',
+  'Invasive papillary carcinoma', 'Solid papillary carcinoma', 'Encapsulated papillary carcinoma', 'Apocrine carcinoma',
+  'Metaplastic carcinoma', 'Low-grade adenosquamous carcinoma', 'Fibromatosis-like metaplastic carcinoma',
+  'Adenoid cystic carcinoma', 'Secretory carcinoma', 'Acinic cell carcinoma', 'Mucoepidermoid carcinoma', 'Tall cell carcinoma with reversed polarity',
+  'Neuroendocrine tumor / carcinoma', 'DCIS', 'LCIS — classic', 'LCIS — pleomorphic / florid', 'Paget disease of the nipple', 'Malignant phyllodes tumor', 'Other',
+]
+// which fields show for the chosen cancer type / residual status
+// choosing "no residual" fills the hidden measurement fields with N/A (and the response fields after neoadjuvant); back to "Present" clears those N/A
+export function residualPatch(onc, v) {
+  const all = [...ONC_MODULES.flatMap(m => m.fields), ...(DISEASE_FIELDS[onc.cancerType] || [])].filter(fd => fd.noResidualHide)
+  const p = { residual: v }
+  if (NO_RESIDUAL.includes(v)) {
+    for (const fd of all) if (fd.type === 'select' || fd.type === 'text') p[fd.key] = NA; else p[fd.key] = ''
+    if (v === NO_RESIDUAL[0]) { p.trg = 'TRG 0 (complete)'; if (onc.cancerType === 'Breast cancer') { p.br_pcr = 'Yes'; p.br_rcb = 'RCB-0 (pCR)' } }
+  } else if (NO_RESIDUAL.includes(onc.residual)) for (const fd of all) if (onc[fd.key] === NA) p[fd.key] = ''
+  return p
+}
+export const fieldShown = (fd, onc = {}) => (!fd.only || !onc.cancerType || fd.only.includes(onc.cancerType)) && (!fd.not || !fd.not.includes(onc.cancerType)) && !(fd.noResidualHide && NO_RESIDUAL.includes(onc.residual))
+export const optionsFor = (fd, onc = {}) => { const o = fd.optionsBy?.[onc.cancerType] || fd.options; const v = onc[fd.key]; return o && v && typeof v === 'string' && !o.includes(v) ? [v, ...o] : o }
+
 // f(key, label, type, options|extra) — type: select | multi | number | int | date | text
 const f = (key, label, type, o = {}, extra = {}) => ({ key, label, type, ...(Array.isArray(o) ? { options: o } : o), ...extra })
 
 // ── Universal modules (apply to every cancer type) ──
 export const ONC_MODULES = [
   { id: 'M01', title: '01 · Demographics (at surgery)', sheet: 'Patient', fields: [
-    f('comorbidities', 'Comorbidities', 'multi', ['Diabetes', 'Hypertension', 'Coronary artery disease', 'Heart failure', 'CKD', 'COPD / Asthma', 'Cirrhosis', 'Stroke', 'Other']),
     f('cci', 'Charlson Comorbidity Index', 'int', { unit: 'points' }),
     f('ecog', 'ECOG performance status', 'select', ['0', '1', '2', '3', '4', ...SPECIAL]),
     f('smoking', 'Smoking status', 'select', ['Never', 'Former', 'Current', ...SPECIAL]),
@@ -48,13 +73,14 @@ export const ONC_MODULES = [
     f('multivisceral', 'Multivisceral resection', 'select', YN),
   ] },
   { id: 'M05', title: '05 · Tumor & pathology', sheet: 'Pathology', fields: [
-    f('histology', 'Histological type', 'select', ['Adenocarcinoma', 'Mucinous adenocarcinoma', 'Signet-ring cell carcinoma', 'Squamous cell carcinoma', 'Hepatocellular carcinoma', 'Cholangiocarcinoma', 'Neuroendocrine tumor / carcinoma', 'GIST', 'Invasive breast carcinoma NST', 'Invasive lobular carcinoma', 'DCIS', 'Papillary thyroid carcinoma', 'Follicular thyroid carcinoma', 'Medullary thyroid carcinoma', 'Anaplastic carcinoma', 'Adrenocortical carcinoma', 'Sarcoma', 'Lymphoma', 'Other', ...SPECIAL]),
-    f('differentiation', 'Differentiation / grade', 'select', ['Well (G1)', 'Moderate (G2)', 'Poor (G3)', 'Undifferentiated (G4)', ...SPECIAL]),
-    f('tumor_size_cm', 'Pathological tumor size', 'number', { unit: 'cm' }),
-    f('depth', 'Depth of invasion', 'text'),
-    f('lvi', 'Lymphovascular invasion (LVI)', 'select', YN), f('pni', 'Perineural invasion (PNI)', 'select', YN),
-    f('tumor_deposits', 'Tumor deposits', 'select', YN), f('budding', 'Tumor budding', 'select', ['Bd1 (low)', 'Bd2 (intermediate)', 'Bd3 (high)', ...SPECIAL]),
-    f('emvi', 'Extramural vascular invasion (EMVI)', 'select', YN),
+    f('residual', 'Residual tumor in specimen', 'select', RESIDUAL, { def: 'No residual = ไม่พบ tumor cell ใน specimen (เช่น pCR หลัง neoadjuvant หรือ excision ไปแล้วก่อนหน้า)' }),
+    f('histology', 'Histological type', 'select', ['Adenocarcinoma', 'Mucinous adenocarcinoma', 'Signet-ring cell carcinoma', 'Squamous cell carcinoma', 'Hepatocellular carcinoma', 'Cholangiocarcinoma', 'Neuroendocrine tumor / carcinoma', 'GIST', 'Invasive breast carcinoma NST', 'Invasive lobular carcinoma', 'DCIS', 'Papillary thyroid carcinoma', 'Follicular thyroid carcinoma', 'Medullary thyroid carcinoma', 'Anaplastic carcinoma', 'Adrenocortical carcinoma', 'Sarcoma', 'Lymphoma', 'Other', ...SPECIAL], { optionsBy: { 'Breast cancer': [...BREAST_HISTOLOGY, ...SPECIAL] }, def: 'ถ้าไม่มี residual tumor ให้ใส่ histology จาก biopsy เดิม' }),
+    f('differentiation', 'Differentiation / grade', 'select', ['Well (G1)', 'Moderate (G2)', 'Poor (G3)', 'Undifferentiated (G4)', ...SPECIAL], { not: ['Breast cancer'], noResidualHide: true }),
+    f('tumor_size_cm', 'Pathological tumor size', 'number', { unit: 'cm', noResidualHide: true }),
+    f('depth', 'Depth of invasion', 'text', { not: ['Breast cancer'], noResidualHide: true }),
+    f('lvi', 'Lymphovascular invasion (LVI)', 'select', YN, { noResidualHide: true }), f('pni', 'Perineural invasion (PNI)', 'select', YN, { noResidualHide: true }),
+    f('tumor_deposits', 'Tumor deposits', 'select', YN, { only: ['Colorectal cancer'], noResidualHide: true }), f('budding', 'Tumor budding', 'select', ['Bd1 (low)', 'Bd2 (intermediate)', 'Bd3 (high)', ...SPECIAL], { only: ['Colorectal cancer'], noResidualHide: true }),
+    f('emvi', 'Extramural vascular invasion (EMVI)', 'select', YN, { only: ['Colorectal cancer'], noResidualHide: true }),
     f('trg', 'Tumor regression grade (post-neoadjuvant)', 'select', ['TRG 0 (complete)', 'TRG 1 (near complete)', 'TRG 2 (partial)', 'TRG 3 (poor/none)', ...SPECIAL], { def: 'AJCC/CAP modified Ryan scheme' }),
     f('mmr', 'MMR / MSI status', 'select', ['pMMR / MSS', 'dMMR / MSI-H', 'MSI-L', ...SPECIAL]),
     f('molecular', 'Other molecular markers', 'text'),
@@ -64,7 +90,7 @@ export const ONC_MODULES = [
     f('prox_margin', 'Proximal margin', 'select', MARGIN), f('prox_margin_mm', 'Proximal margin distance', 'number', { unit: 'mm' }),
     f('distal_margin', 'Distal margin', 'select', MARGIN), f('distal_margin_mm', 'Distal margin distance', 'number', { unit: 'mm' }),
     f('radial_margin', 'Radial margin', 'select', MARGIN), f('radial_margin_mm', 'Radial margin distance', 'number', { unit: 'mm' }),
-    f('crm', 'Circumferential resection margin (CRM)', 'select', ['Negative (>1 mm)', 'Positive (≤1 mm)', ...SPECIAL]),
+    f('crm', 'Circumferential resection margin (CRM)', 'select', ['Negative (>1 mm)', 'Positive (≤1 mm)', ...SPECIAL], { only: ['Colorectal cancer', 'Esophageal cancer'] }),
     f('adjacent_invasion', 'Adjacent organ invasion', 'select', YN),
   ] },
   { id: 'M07', title: '07 · Lymph nodes', sheet: 'LN_Margin', fields: [
@@ -150,12 +176,14 @@ export const DISEASE_FIELDS = {
     f('br_er', 'ER', 'select', ['Positive', 'Low positive (1–10%)', 'Negative', ...SPECIAL]), f('br_pr', 'PR', 'select', ['Positive', 'Negative', ...SPECIAL]),
     f('br_her2', 'HER2', 'select', ['0', '1+ (HER2-low)', '2+ ISH-negative (HER2-low)', '2+ ISH-positive', '3+', ...SPECIAL]),
     f('br_ki67', 'Ki-67', 'number', { unit: '%' }),
+    f('br_grade', 'Nottingham histologic grade', 'select', ['Grade 1', 'Grade 2', 'Grade 3', ...SPECIAL], { noResidualHide: true }),
     f('br_subtype', 'Molecular subtype', 'select', ['Luminal A-like', 'Luminal B-like HER2-negative', 'Luminal B-like HER2-positive', 'HER2-enriched', 'Triple negative', ...SPECIAL]),
     f('br_surgery', 'Breast surgery', 'select', ['Breast conserving surgery', 'Mastectomy', 'Mastectomy + reconstruction', ...SPECIAL]),
     f('br_axilla', 'Axillary surgery', 'select', ['None', 'SLNB', 'SLNB → ALND', 'ALND', 'Targeted axillary dissection', ...SPECIAL]),
     f('br_alnd_levels', 'ALND levels dissected', 'multi', ['Level I', 'Level II', 'Level III']),
     f('br_sln_n', 'Sentinel LN retrieved', 'int'), f('br_sln_pos', 'Sentinel LN positive', 'int'),
     f('br_pcr', 'Pathological complete response', 'select', YN),
+    f('br_rcb', 'Residual cancer burden (RCB) class', 'select', ['RCB-0 (pCR)', 'RCB-I', 'RCB-II', 'RCB-III', ...SPECIAL], { def: 'หลัง neoadjuvant therapy' }),
   ],
   'Thyroid cancer': [
     f('th_subtype', 'Histological subtype', 'select', ['PTC classic', 'PTC follicular variant', 'PTC tall cell', 'FTC', 'Oncocytic carcinoma', 'MTC', 'Anaplastic', 'Other', ...SPECIAL]),
@@ -190,6 +218,8 @@ export const DEATH_CAUSE = ['Cancer-related', 'Treatment-related', 'Other cause'
 // ── Cancer suspicion from free text (for flagging legacy cases — never auto-flags) ──
 const SUSPECT_RE = /\bca\b|cancer|carcinoma|adenocarcinoma|malignan|metasta|sarcoma|lymphoma|\bgist\b|neoplasm|\bnet\b|cholangio|\bhcc\b/i
 export const isCancerSuspect = o => SUSPECT_RE.test(`${o.diagnosis || ""} ${o.pathology || ""} ${o.notes || ""}`)
+// suggestion list = looks like cancer, not flagged yet, and not dismissed by the user as "not cancer"
+export const isCancerSuggestion = o => !o.onc?.isCancer && !o.onc?.notCancer && isCancerSuspect(o)
 export function guessCancerType(o) {
   const t = `${o.diagnosis || ''} ${o.pathology || ''} ${o.operationName || ''}`.toLowerCase()
   const r = [

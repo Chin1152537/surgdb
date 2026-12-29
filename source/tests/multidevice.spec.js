@@ -65,7 +65,7 @@ async function receiveSync(page, file) {
 }
 
 test('two devices: Excel "replace all" on one device never deletes cases on the other', async ({ browser }, info) => {
-  test.skip(info.project.name !== 'desktop')
+  test.skip(!info.project.name.endsWith('desktop'))
   const dir = info.outputDir; fs.mkdirSync(dir, { recursive: true })
   const xlsx = path.join(dir, 'caselog.xlsx'); await makeWorkbook(xlsx)
   const errs = []
@@ -103,5 +103,92 @@ test('two devices: Excel "replace all" on one device never deletes cases on the 
     await receiveSync(A, await sendSync(B, dir, 'b2.sdsync.json'))
     expect(await counts(A)).toEqual(base)
   })
+  expect(errs).toEqual([])
+})
+
+// ── v4.10: mass-deletion guard + undo, "use this device as master", restore = this device only ──
+async function setupPair(browser, info, errs) {
+  const dir = info.outputDir; fs.mkdirSync(dir, { recursive: true })
+  const xlsx = path.join(dir, 'caselog.xlsx'); await makeWorkbook(xlsx)
+  const A = await (await browser.newContext({ acceptDownloads: true })).newPage(); watch(A, errs)
+  const B = await (await browser.newContext({ acceptDownloads: true })).newPage(); watch(B, errs)
+  await signUp(A); await importExcel(A, xlsx, false)
+  const f = await sendSync(A, dir, 'a0.sdsync.json')
+  await B.goto('/'); await B.getByRole('button', { name: /เข้าสู่ระบบ/ }).first().click()
+  await B.locator('input[type=file][accept=".json,application/json"]').setInputFiles(f)
+  await B.getByPlaceholder('รหัสผ่านเดิม (หรือ recovery key)').fill(PASS)
+  await B.getByRole('button', { name: 'เข้าสู่ระบบ', exact: true }).click()
+  await expect(B.locator('main')).toBeVisible({ timeout: 30_000 })
+  return { A, B, dir }
+}
+async function deleteCases(page, n) {
+  await go(page, 'registry')
+  for (let i = 0; i < n; i++) { await page.locator('main tbody tr button:has(svg.lucide-trash-2)').first().click(); await page.getByRole('button', { name: 'ลบเคสนี้' }).click(); await page.waitForTimeout(150) }
+}
+
+test('mass deletion from another device is held for confirmation; snapshot undo brings the cases back', async ({ browser }, info) => {
+  test.skip(!info.project.name.endsWith('desktop'))
+  const errs = [], { A, B, dir } = await setupPair(browser, info, errs)
+  await deleteCases(B, 6)
+  expect((await counts(B)).ops).toBe(N - 6)
+  // 1) A declines the large deletion
+  A.removeAllListeners('dialog'); A.once('dialog', d => d.dismiss())
+  await receiveSync(A, await sendSync(B, dir, 'b1.sdsync.json'))
+  await expect(A.locator('main')).toContainText('ไม่ได้รับไฟล์นี้')
+  expect((await counts(A)).ops, 'nothing deleted on A').toBe(N)
+  // 2) A accepts it
+  A.on('dialog', d => d.accept())
+  await receiveSync(A, await sendSync(B, dir, 'b2.sdsync.json'))
+  expect((await counts(A)).ops).toBe(N - 6)
+  // 3) undo on A from the snapshot taken before that sync
+  await go(A, 'settings/sync')
+  await A.getByRole('button', { name: /ย้อนกลับไปจุดนี้/ }).first().click()
+  await expect(A.locator('main')).toContainText('ย้อนกลับแล้ว')
+  expect(await counts(A)).toEqual({ ops: N, withPatient: N })
+  expect(errs).toEqual([])
+})
+
+test('"use this device as master": the other device replaces its data with the master\'s', async ({ browser }, info) => {
+  test.skip(!info.project.name.endsWith('desktop'))
+  const errs = [], { A, B, dir } = await setupPair(browser, info, errs)
+  await deleteCases(A, 2)                     // A's (correct) data: N-2
+  await importExcel(B, path.join(dir, 'caselog.xlsx'), true) // B gets messed up independently
+  await go(A, 'settings/sync'); await A.getByRole('button', { name: /ใช้ข้อมูลเครื่องนี้เป็นหลัก/ }).click()
+  await expect(A.locator('main')).toContainText('ตั้งเป็นเครื่องหลักแล้ว')
+  await receiveSync(B, await sendSync(A, dir, 'a-master.sdsync.json'))
+  expect(await counts(B)).toEqual({ ops: N - 2, withPatient: N - 2 })
+  // B's old-epoch file is ignored by A afterwards (A stays as is)
+  await receiveSync(A, await sendSync(B, dir, 'b-after.sdsync.json'))
+  expect(await counts(A)).toEqual({ ops: N - 2, withPatient: N - 2 })
+  expect(errs).toEqual([])
+})
+
+test('restore backup affects this device only: newer cases from the other device come back after sync', async ({ browser }, info) => {
+  test.skip(!info.project.name.endsWith('desktop'))
+  const errs = [], { A, B, dir } = await setupPair(browser, info, errs)
+  await go(A, 'settings')
+  const [dl] = await Promise.all([A.waitForEvent('download'), A.getByRole('button', { name: /Backup ทั้งหมด/ }).click()])
+  const bak = path.join(dir, 'a.sdbx.json'); await dl.saveAs(bak)
+  // a new case is added on B after the backup and reaches A
+  await go(B, 'new')
+  await B.locator('label:has-text("HN") input').first().fill('NEW-0001'); await B.locator('label:has-text("Sex") select').first().selectOption('Male')
+  await B.locator('label:has-text("Diagnosis") input').first().fill('Inguinal hernia'); await B.getByRole('button', { name: 'ถัดไป', exact: true }).click()
+  await B.locator('label:has-text("Operation name") input').first().fill('Lichtenstein hernioplasty')
+  await B.locator('label:has-text("Subspecialty") select').first().selectOption({ index: 1 }); await B.locator('label:has-text("Elective / Emergency") select').first().selectOption({ index: 1 })
+  await B.locator('label:has-text("Approach") select').first().selectOption({ index: 1 })
+  await B.getByRole('button', { name: 'บันทึก', exact: true }).last().click(); await expect(B).toHaveURL(/#registry/)
+  await receiveSync(A, await sendSync(B, dir, 'b1.sdsync.json'))
+  expect((await counts(A)).ops).toBe(N + 1)
+  // A restores the older backup → this device only
+  await go(A, 'settings')
+  await A.locator('input[type=file][accept=".json"]').setInputFiles(bak)
+  await A.locator('input[type=password]').last().fill(PASS); await A.locator('input[type=password]').last().press('Enter')
+  await A.waitForTimeout(800)
+  expect((await counts(A)).ops, 'backup state on A').toBe(N)
+  // B is untouched; after the next sync A gets the newer case back (nothing deleted anywhere)
+  await receiveSync(B, await sendSync(A, dir, 'a1.sdsync.json'))
+  expect((await counts(B)).ops, 'B keeps its new case').toBe(N + 1)
+  await receiveSync(A, await sendSync(B, dir, 'b2.sdsync.json'))
+  expect((await counts(A)).ops, 'newer case merged back to A').toBe(N + 1)
   expect(errs).toEqual([])
 })

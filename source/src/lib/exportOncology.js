@@ -71,7 +71,8 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
   const vars = allOncVars()
   const pid = o => o.patient?.studyId
   const rows = ops.map(o => ({ o, on: o.onc || {}, od: oncDerived(o, patientsById[o.patientId]), fu: patientsById[o.patientId]?.fu || {} }))
-  const fields = (on, fs) => Object.fromEntries(fs.map(fd => [fd.key, code(fd, on[fd.key])]))
+  const hasOth = fd => fd.type === 'select' && fd.options.includes('Other')
+  const fields = (on, fs) => Object.fromEntries(fs.flatMap(fd => [[fd.key, code(fd, on[fd.key])], ...(hasOth(fd) ? [[`${fd.key}_other`, (on[fd.key] === 'Other' && on[`${fd.key}_other`]) || null]] : [])]))
 
   // dropdown lists (hidden sheet written at the end so README is the first tab)
   const listFields = [...vars.filter(v => v.type === 'select'), ...Object.values(EXTRA_FIELDS), { key: 'Cancer_Type', options: CANCER_TYPES }]
@@ -104,7 +105,7 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
     const first = [...list].sort((a, b) => a.o.opDate.localeCompare(b.o.opDate))[0]
     const p = first.o.patient
     return { Patient_ID: pid(first.o), ...(deidentified ? {} : { HN: p.hn, Patient_Name: p.name }), Sex: first.o.sex, Age_at_first_cancer_op: N(first.o.age), BMI: N(first.o.bmi), ASA: first.o.asa,
-      ...fields(first.on, mod('M01')), N_cancer_operations: list.length,
+      Comorbidities: (first.o.comorbidities || []).join('; ') || null, ...fields(first.on, mod('M01')), N_cancer_operations: list.length,
       Last_FU_date: D(first.fu.last_fu_date), Vital_status: code(EXTRA_FIELDS.vital, first.fu.vital), Death_date: D(first.fu.death_date), Death_cause: code(EXTRA_FIELDS.death_cause, first.fu.death_cause) }
   })
   sheet(wb, '01_Patient_Registry', pRows, Object.keys(pRows[0] || { Patient_ID: 1 }), lists)
@@ -113,7 +114,7 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
   const oRows = rows.map(({ o, on, od }) => ({ Operation_ID: o.id, Patient_ID: pid(o), Cancer_Type: on.cancerType, episode: code(mod('M03')[0], on.episode), intent: code(mod('M03')[1], on.intent),
     Operation_date: D(o.opDate), Operation_name: o.operationName, Subspecialty: o.subspecialty, Urgency: o.urgency, Approach: o.approach, Conversion: o.conversion === true ? 1 : o.conversion === false ? 0 : null,
     Operative_time_min: N(o.opTime), EBL_mL: N(o.ebl), Transfusion: o.transfusion === true ? 1 : o.transfusion === false ? 0 : null,
-    en_bloc: code(mod('M03')[2], on.en_bloc), multivisceral: code(mod('M03')[3], on.multivisceral), ...fields(on, mod('M02')),
+    en_bloc: code(mod('M03').find(x => x.key === 'en_bloc'), on.en_bloc), multivisceral: code(mod('M03').find(x => x.key === 'multivisceral'), on.multivisceral), ...fields(on, mod('M02')),
     LOS_days: N(o.los), ICU_admission: o.icu === true ? 1 : o.icu === false ? 0 : null, drv_Any_complication: o.anyCx ? 1 : 0, drv_Max_CD_grade: o.maxCD || 'None', drv_Max_CD_numeric: o.maxCD ? CD_RANK[o.maxCD] : 0,
     drv_Major_complication: o.majorCx ? 1 : 0, Reoperation: o.reoperation ? 1 : 0, Readmission_30d: o.readmission30d ? 1 : 0, drv_Mortality_30d: o.death ? 1 : 0, drv_Mortality_90d: od.mort90 }))
   sheet(wb, '02_Operation_Registry', oRows, Object.keys(oRows[0] || { Operation_ID: 1 }), { ...lists, Cancer_Type: lists.Cancer_Type })
@@ -121,7 +122,7 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
   const opSheet = (name, extra = () => ({}), ...ids) => {
     const fs = ids.flatMap(mod)
     const r = rows.map(x => ({ Operation_ID: x.o.id, Patient_ID: pid(x.o), Cancer_Type: x.on.cancerType, ...fields(x.on, fs), ...extra(x) }))
-    sheet(wb, name, r, ['Operation_ID', 'Patient_ID', 'Cancer_Type', ...fs.map(f => f.key), ...Object.keys(extra(rows[0] || { o: {}, on: {}, od: {} }))], lists)
+    sheet(wb, name, r, ['Operation_ID', 'Patient_ID', 'Cancer_Type', ...fs.flatMap(f => hasOth(f) ? [f.key, `${f.key}_other`] : [f.key]), ...Object.keys(extra(rows[0] || { o: {}, on: {}, od: {} }))], lists)
   }
   opSheet('03_Pathology_Registry', () => ({}), 'M05')
   opSheet('04_LN_Margin_Registry', x => { const a = lnAdequacy(x.o); return { drv_LN_negative: x.od.ln_neg ?? null, drv_LN_ratio: x.od.lnr ?? null, drv_R0: x.od.r0 ?? null, drv_LN_benchmark_group: a.group, drv_LN_benchmark_min: a.min, drv_LN_post_neoadjuvant: a.neo ? 1 : 0, drv_Tumor_resected: (t => t.value === 'Yes' ? 1 : t.value === 'No' ? 0 : null)(tumorResected(x.o)), drv_LN_adequacy_status: a.status, drv_LN_adequate: a.adequate } }, 'M06', 'M07')
@@ -149,8 +150,8 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
 
   // 9 Disease-specific (all columns; fields of other cancer types = Not applicable)
   const dsCols = Object.entries(DISEASE_FIELDS).flatMap(([ct, fs]) => fs.map(f => ({ ...f, ct })))
-  const dRows = rows.map(x => ({ Operation_ID: x.o.id, Patient_ID: pid(x.o), Cancer_Type: x.on.cancerType, ...Object.fromEntries(dsCols.map(f => [f.key, f.ct === x.on.cancerType ? code(f, x.on[f.key]) : (numeric ? SPECIAL_CODE[NA] : NA)])) }))
-  sheet(wb, '09_Disease_Specific', dRows, ['Operation_ID', 'Patient_ID', 'Cancer_Type', ...dsCols.map(f => f.key)], lists)
+  const dRows = rows.map(x => ({ Operation_ID: x.o.id, Patient_ID: pid(x.o), Cancer_Type: x.on.cancerType, ...Object.fromEntries(dsCols.flatMap(f => [[f.key, f.ct === x.on.cancerType ? code(f, x.on[f.key]) : (numeric ? SPECIAL_CODE[NA] : NA)], ...(hasOth(f) ? [[`${f.key}_other`, (f.ct === x.on.cancerType && x.on[f.key] === 'Other' && x.on[`${f.key}_other`]) || null]] : [])])) }))
+  sheet(wb, '09_Disease_Specific', dRows, ['Operation_ID', 'Patient_ID', 'Cancer_Type', ...dsCols.flatMap(f => hasOth(f) ? [f.key, `${f.key}_other`] : [f.key])], lists)
 
   // 10 Data dictionary
   const dict = []
@@ -162,6 +163,7 @@ export async function buildOncologyWorkbook({ ops, patientsById, deidentified, n
   add('Patient_ID', 'Patient study ID', 'Pseudonymous patient ID', 'String', '', 'P-NNNNN', '', 'Required', 'Universal', 'System', '')
   add('Cancer_Type', 'Cancer type', 'Primary cancer category', 'String (categorical)', '', CANCER_TYPES.join(' / '), 'See Codebook', 'Required', 'Universal', 'Surgeon', '')
   for (const v of vars) add(v.key, v.label, v.def || '', typeOf(v), v.unit || '', v.options ? v.options.join(' / ') : '', v.type === 'select' ? 'See 11_Codebook; 7=N/A 8=Unknown 9=Not recorded' : '', v.required ? 'Required' : 'Optional', v.scope, v.sheet === 'Pathology' || v.sheet === 'LN_Margin' || v.sheet === 'Staging' ? 'Pathology report' : 'Medical record', '')
+  for (const v of vars.filter(v => v.type === 'select' && v.options.includes('Other'))) add(`${v.key}_other`, `${v.label} — specify`, `Free text entered when ${v.key} = Other`, 'String', '', '', '', 'Optional', v.scope, 'Surgeon', '')
   for (const v of Object.values(EXTRA_FIELDS)) add(v.key, v.label, '', 'String (categorical)', '', v.options.join(' / '), 'See 11_Codebook', 'Required (follow-up)', 'Universal', 'Follow-up', '')
   ;[
     ['drv_LN_negative', 'Negative lymph nodes', 'Integer', '', 'ln_total − ln_pos'],

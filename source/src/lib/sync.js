@@ -80,7 +80,27 @@ export function mergeSync(d, inc, dev) {
     const free = x => !incSids.has(x._sid)
     // local rows that a live incoming row stands for (re-created under a new id, e.g. Excel "replace" / backup restore):
     // a tombstone of the old id must not delete them while the sender still has the case
-    const rescued = new Set()
+    const rescued = new Set(), matched = new Set() // matched: local rows the sender still holds live
+    // operations de-duplication is one-to-one and only for unambiguous matches: when several cases share
+    // HN + date + operation name (e.g. month-only dates estimated to the 1st), they are paired in display-ID order
+    // only if both sides hold the same number of them; otherwise none is merged (a visible duplicate beats a silent loss)
+    const opKey = o => `${o.opDate || ''}|${(o.operationName || '').trim().toLowerCase()}|${o.patientId}`
+    const pairs = new Map(), claimed = new Set()
+    if (c === 'operations') {
+      const groups = new Map()
+      for (const r of inc[c] || []) {
+        if (bySid.has(A(r._sid))) continue
+        const k = opKey({ ...r, patientId: pidMap[r.patientId] || r.patientId })
+        groups.set(k, [...(groups.get(k) || []), r])
+      }
+      for (const [k, g] of groups) {
+        const cands = loc.filter(o => free(o) && opKey(o) === k)
+        if (!cands.length || cands.length !== g.length) continue
+        const byIdOrd = (a, b) => (a.id || '').localeCompare(b.id || '', undefined, { numeric: true }) || ((a._c || '') < (b._c || '') ? -1 : 1)
+        g.sort(byIdOrd); cands.sort(byIdOrd)
+        g.forEach((r, i) => pairs.set(r._sid, cands[i]))
+      }
+    }
     for (let r of inc[c] || []) {
       const raw = r._sid
       r = { ...r, _sid: A(raw) }
@@ -93,16 +113,16 @@ export function mergeSync(d, inc, dev) {
       let cur = bySid.get(r._sid)
       // de-duplicate records created independently on two devices (e.g. same Excel imported twice)
       if (!cur && c === 'patients' && r.hn) { cur = loc.find(p => free(p) && p.hn && p.hn.trim().toUpperCase() === r.hn.trim().toUpperCase()); if (cur) { alias[r._sid] = cur._sid; rep.deduped++ } }
-      if (!cur && c === 'operations') {
-        const pt = d.patients.find(p => p.id === r.patientId)
-        cur = loc.find(o => free(o) && o.opDate === r.opDate && (o.operationName || '').trim().toLowerCase() === (r.operationName || '').trim().toLowerCase() && o.patientId === r.patientId && pt)
-        if (cur) { alias[r._sid] = cur._sid; rep.deduped++ }
+      if (!cur && c === 'operations' && d.patients.some(p => p.id === r.patientId)) {
+        const m = pairs.get(raw)
+        if (m && !claimed.has(m._sid) && loc.includes(m)) { cur = m; claimed.add(m._sid); alias[r._sid] = cur._sid; rep.deduped++ }
       }
       if (!cur && c === 'catalog') { cur = loc.find(x => x.id === r.id && x.name === r.name); if (cur) alias[r._sid] = cur._sid }
       if (!cur && c === 'reflections') { cur = loc.find(x => x.date === r.date && x.operation === r.operation && (x.text || '') === (r.text || '')); if (cur) alias[r._sid] = cur._sid }
       if (!cur && c === 'surgeons') { cur = loc.find(s => s.name && s.name === r.name); if (cur) { alias[r._sid] = cur._sid } }
       if (!cur && c === 'complications') { cur = loc.find(x => x._opSid && x._opSid === r._opSid && x.type === r.type && x.grade === r.grade && (x.detail || '') === (r.detail || '')); if (cur) alias[r._sid] = cur._sid }
       if (cur) {
+        matched.add(cur._sid)
         if (cur._sid !== raw) rescued.add(cur._sid)
         if (c === 'patients') pidMap[r.id] = cur.id
         if (c === 'surgeons') sgMap[r.id] = cur.id
@@ -122,11 +142,20 @@ export function mergeSync(d, inc, dev) {
       if (c === 'catalog' && byId.has(n.id)) { n.id = `${n.id}-${n._sid.slice(0, 4)}` }
       loc.push(n); bySid.set(n._sid, n); byId.set(n.id, n); bump(rep.added, c)
     }
-    // apply tombstones to local
+    // apply tombstones to local — including a deletion of a record that was merged into a local one (alias)
+    // (only when every record merged into it is deleted: a re-created copy that is still alive keeps the case)
+    const viaAlias = {}, alive = new Set()
+    for (const [s0, t0] of Object.entries(alias)) {
+      const tt = d.sync.tomb[`${c}:${s0}`]
+      if (!tt) alive.add(t0); else if (!viaAlias[t0] || viaAlias[t0] < tt) viaAlias[t0] = tt
+    }
+    for (const t0 of alive) delete viaAlias[t0]
+    for (const t0 of matched) delete viaAlias[t0]
     const keep = loc.filter(r => {
-      const k = `${c}:${r._sid}`, t = d.sync.tomb[k]
+      const k = `${c}:${r._sid}`, t = [d.sync.tomb[k], viaAlias[r._sid]].filter(Boolean).sort().pop()
       if (t && rescued.has(r._sid)) { delete d.sync.tomb[k]; return true }
       const del = t && t >= (r._u || EPOCH)
+      if (del && !d.sync.tomb[k]) d.sync.tomb[k] = t // a deletion learnt through an alias becomes this record's own, so it reaches every device
       if (del) { bump(rep.deleted, c); if (c === 'patients') gone.patients.set(r.id, r) }
       return !del
     })

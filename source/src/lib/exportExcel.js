@@ -23,7 +23,9 @@ export function operationRow(o, ctx) {
     Diagnosis: o.diagnosis || null, Pathology: o.pathology || null,
     Operation_Name: o.operationName || null,
     Procedure_Group: (o.procedureIds || []).map(id => ctx.catalogById[id]?.name).filter(Boolean).join('; ') || null,
-    Urgency: o.urgency || null, Surgical_Approach: o.approach || null, Anesthesia: o.anesthesia || null,
+    Other_Procedures: (o.extraProcedures || []).map(x => x.name).filter(Boolean).join('; ') || null,
+    N_Procedures: 1 + (o.extraProcedures || []).filter(x => x.name).length,
+    Urgency: o.urgency || null, Surgical_Approach: o.approach || null, Surgical_Approach_Other: (o.approach === 'Other' && o.approach_other) || null, Anesthesia: o.anesthesia || null, Anesthesia_Other: (o.anesthesia === 'Other' && o.anesthesia_other) || null,
     Surgeon_ID: prim?.surgeonId || null, Primary_Surgeon_Other: prim ? null : (o.primarySurgeonText || null), Surgeon_Role: o.myRole || null,
     Operative_Time: n(o.opTime), EBL: n(o.ebl),
     Transfusion: b(o.transfusion), Conversion: b(o.conversion), Drain: b(o.drain), Wound_Class: o.woundClass || null,
@@ -143,6 +145,10 @@ export async function buildWorkbook({ ops, columns, deidentified, filterText, ca
 
   // procedure-specific modules + user add-on fields: one sheet per module (rows = operations the module applies to)
   const idx = Object.fromEntries(opRows.map(r => [r.Operation_ID, r]))
+  // every procedure of every operation, one row each (long format) — for procedure-level counts
+  const procRows = ops.flatMap(o => [{ name: o.operationName, role: o.myRole, primary: 1 }, ...(o.extraProcedures || []).filter(x => x.name).map(x => ({ name: x.name, role: x.role || o.myRole, primary: 0 }))]
+    .map((x, i) => ({ Operation_ID: o.id, Patient_ID: idx[o.id]?.Patient_ID ?? null, Operation_Date: idx[o.id]?.Operation_Date ?? o.opDate, Procedure_Order: i + 1, Procedure_Name: x.name || null, Is_Primary: x.primary, Surgeon_Role: x.role || null })))
+  writeTable(wb.addWorksheet('04b_Procedures'), ...withSite(procRows, ['Operation_ID', 'Patient_ID', 'Operation_Date', 'Procedure_Order', 'Procedure_Name', 'Is_Primary', 'Surgeon_Role'], site))
   const conv = (f, v) => (v === undefined || v === '' || v === 'Not assessed' ? null : f.type === 'yn' ? (v === 'Yes' ? 1 : v === 'No' ? 0 : null) : v)
   const base = o => ({ Operation_ID: o.id, Patient_ID: idx[o.id]?.Patient_ID ?? null, Operation_Date: idx[o.id]?.Operation_Date ?? o.opDate, Operation: o.operationName })
   const mdict = []
@@ -150,11 +156,12 @@ export async function buildWorkbook({ ops, columns, deidentified, filterText, ca
   for (const m of MODULES) {
     const rows = ops.filter(o => modulesFor(o, settings).some(x => x.id === m.id))
     if (!rows.length) continue
-    const cols = ['Operation_ID', 'Patient_ID', 'Operation_Date', 'Operation', ...m.fields.map(f => `${m.id}_${f.key}`)]
-    const data = rows.map(o => ({ ...base(o), ...Object.fromEntries(m.fields.map(f => [`${m.id}_${f.key}`, conv(f, o.mod?.[m.id]?.[f.key])])) }))
+    const oth = f => f.type === 'select' && (f.options || []).includes('Other')
+    const cols = ['Operation_ID', 'Patient_ID', 'Operation_Date', 'Operation', ...m.fields.flatMap(f => oth(f) ? [`${m.id}_${f.key}`, `${m.id}_${f.key}_other`] : [`${m.id}_${f.key}`])]
+    const data = rows.map(o => { const mv = o.mod?.[m.id] || {}; return { ...base(o), ...Object.fromEntries(m.fields.flatMap(f => [[`${m.id}_${f.key}`, conv(f, mv[f.key])], ...(oth(f) ? [[`${m.id}_${f.key}_other`, (mv[f.key] === 'Other' && mv[`${f.key}_other`]) || null]] : [])])) } })
     const name = `${String(sn++).padStart(2, '0')}_M_${m.name.replace(/[^A-Za-z]+/g, '_').replace(/_+$/, '').slice(0, 22)}`
     writeTable(wb.addWorksheet(name), ...withSite(data, cols, site))
-    m.fields.forEach(f => mdict.push([name, `${m.id}_${f.key}`, f.label, f.type === 'yn' ? 'Binary' : f.type === 'select' ? 'Categorical' : f.type === 'number' ? 'Numeric' : f.type === 'date' ? 'Date' : 'Text', f.type === 'yn' ? '1 = Yes, 0 = No' : (f.options || []).join(' | '), f.unit || '', [f.due ? `Follow-up at ${f.due} days` : '', m.ref].filter(Boolean).join(' · ')]))
+    m.fields.forEach(f => { mdict.push([name, `${m.id}_${f.key}`, f.label, f.type === 'yn' ? 'Binary' : f.type === 'select' ? 'Categorical' : f.type === 'number' ? 'Numeric' : f.type === 'date' ? 'Date' : 'Text', f.type === 'yn' ? '1 = Yes, 0 = No' : (f.options || []).join(' | '), f.unit || '', [f.due ? `Follow-up at ${f.due} days` : '', m.ref].filter(Boolean).join(' · ')]); if (oth(f)) mdict.push([name, `${m.id}_${f.key}_other`, `${f.label} — specify (when Other)`, 'Text', '', '', 'Free text entered when Other is selected']) })
   }
   const afs = (settings.addonFields || []).filter(f => !f.archived)
   if (afs.length) {

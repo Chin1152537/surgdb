@@ -1,12 +1,15 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { STAGING } from './staging'
 import { DEFAULT_CATALOG, CD_RANK, SUBSPECIALTIES, guessStoma } from './constants'
 import { isSealed, KDF_ITER, RK_ITER, newDEK, wrapDEK, unwrapDEK, seal2, openAny, newRecoveryKey, normRecoveryKey, open2 } from './crypto'
 import { demoRecords } from './demo'
 import { mergeImport } from './importExcel'
-import { ensureSyncMeta, snapshot, stampChanges, mergeSync, syncPayload, gz, gunz } from './sync'
+import { ensureSyncMeta, snapshot, stampChanges, mergeSync, syncPayload, gz, gunz, SYNC_SETTINGS } from './sync'
 import * as SyncMod from './sync'
 export const localChange = new EventTarget()
 import { randomBytes, b64, unb64 } from './crypto'
+import * as GDrive from './gdrive'
+const RESUME = 'surgdb-resume'
 
 // one-time data migrations for databases created by earlier versions
 export function migrate(d) {
@@ -57,10 +60,29 @@ export function migrate(d) {
     ;(d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Procedure modules: copied ${n} subspecialty values into modules (originals kept)` })
     d.migrations.modules1 = true
   }
+  // oncology comorbidities now use the main "Underlying disease" field (one data set); old values merged in, originals kept
+  if (!d.migrations.onccm1) {
+    const MAP = { Diabetes: 'DM', Hypertension: 'HT', 'Coronary artery disease': 'CAD', 'Heart failure': 'CHF', CKD: 'CKD', Cirrhosis: 'Cirrhosis', Stroke: 'CVA', 'COPD / Asthma': 'COPD/Asthma', Other: 'Other' }
+    let n = 0; const custom = new Set(d.settings?.customComorbidities || [])
+    for (const o of d.operations || []) {
+      const old = o.onc?.comorbidities
+      if (!Array.isArray(old) || !old.length) continue
+      const add = old.filter(x => x !== 'None').map(x => MAP[x] || x)
+      const main = (o.comorbidities || []).filter(x => x !== 'None' || !add.length)
+      const next = [...new Set([...main, ...add])]
+      if (!next.length && old.includes('None')) next.push('None')
+      add.filter(x => ['COPD/Asthma', 'Other'].includes(x)).forEach(x => custom.add(x))
+      if (JSON.stringify(next) !== JSON.stringify(o.comorbidities || [])) n++
+      o.comorbidities = next; o.onc.comorbidities_v1 = old; delete o.onc.comorbidities
+    }
+    if (custom.size && d.settings) d.settings.customComorbidities = [...custom]
+    if (n) (d.audit ||= []).unshift({ ts: new Date().toISOString(), user: 'system', role: '-', action: 'UPDATE', entity: 'migration', entityId: '-', summary: `Oncology comorbidities merged into Underlying disease for ${n} operations (originals kept as onc.comorbidities_v1)` })
+    d.migrations.onccm1 = true
+  }
   return d
 }
 
-const DB_NAME = 'surgical-db'
+const DB_NAME = STAGING ? 'surgical-db-staging' : 'surgical-db' // test build never opens the real database
 const STORE = 'kv'
 const KEY = 'db-v1'          // legacy plaintext (v1–v3) — migrated then wiped
 const ENC_KEY = 'db-enc-v1'  // v4+: AES-GCM envelope
@@ -202,13 +224,34 @@ export function useDBProvider() {
       devRef.current = dv; setDevice(dv)
       try { navigator.storage?.persist?.() } catch { }
       const env = await idbGet(ENC_KEY)
-      if (isSealed(env)) { setPhase('locked'); return }
+      if (isSealed(env)) { if (await resumeAfterRedirect(env)) return; setPhase('locked'); return }
       const old = await legacyPlaintext()
       setLegacyInfo(old ? { operations: (old.operations || []).length, patients: (old.patients || []).length } : null)
       setPhase('setup')
     } catch (e) { setLegacyInfo({ error: String(e.message || e) }); setPhase('setup') }
   })() }, [])
 
+  // coming back from Google sign-in (iOS home-screen app reloads the page): one-time, 5-minute key hand-over
+  const resumeAfterRedirect = async env => {
+    let r = null
+    try { r = JSON.parse(sessionStorage.getItem(RESUME) || 'null') } catch { }
+    try { sessionStorage.removeItem(RESUME) } catch { }
+    if (!r || !(r.exp > Date.now()) || env.v !== 2) return false
+    try {
+      const dek = await crypto.subtle.importKey('raw', unb64(r.k), 'AES-GCM', true, ['encrypt', 'decrypt'])
+      const data = hydrate(await open2(dek, env))
+      dekRef.current = dek; keysRef.current = env.keys; loaded(data); setPhase('open'); return true
+    } catch { return false }
+  }
+  useEffect(() => {
+    GDrive.setBeforeRedirect(async () => {
+      if (!dekRef.current) return
+      await flush()
+      const raw = await crypto.subtle.exportKey('raw', dekRef.current)
+      sessionStorage.setItem(RESUME, JSON.stringify({ k: b64(new Uint8Array(raw)), exp: Date.now() + 5 * 60000 }))
+    })
+    return () => GDrive.setBeforeRedirect(null)
+  }, [])
   const persist = useCallback(async next => {
     if (!dekRef.current) return
     const env = await seal2(dekRef.current, keysRef.current, next)
@@ -303,9 +346,10 @@ export function useDBProvider() {
     async wipeEverything() {
       clearTimeout(timer.current); pendingRef.current = null
       try { await idbDel(ENC_KEY) } catch { }
+      try { await idbDel('presync') } catch { }
       await wipePlaintext()
       const nd = { ...devRef.current, hint: null, gdrive: { clientId: devRef.current.gdrive?.clientId } }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
-      try { sessionStorage.removeItem('surgdb-gd-token') } catch { }
+      try { sessionStorage.removeItem('surgdb-gd-token'); localStorage.removeItem('surgdb-gd-token'); sessionStorage.removeItem('surgdb-resume') } catch { }
       dekRef.current = null; keysRef.current = null; setDb(null); setLegacyInfo(null); setPhase('setup')
     },
     // sign in on a fresh device from an encrypted backup file
@@ -353,8 +397,29 @@ export function useDBProvider() {
       if (env.from === devRef.current.id) throw new Error('ไฟล์นี้สร้างจากเครื่องนี้เอง — ต้องเปิดในอีกเครื่อง')
       await flush()
       const { payload, same } = await this.readSync(env, pass)
-      const d = structuredClone(dbRef.current)
+      const cur = dbRef.current, via = opts.via || 'Sync file'
+      // master reset ("use this device as master"): a newer epoch replaces local data; an older one is ignored
+      const le = cur.sync?.epoch?.at || '', ie = payload.data.sync?.epoch?.at || ''
+      if (ie > le) {
+        await this.saveSnapshot(cur, `ก่อนรับข้อมูลหลักจาก “${env.fromName}”`, { from: env.fromName, deleted: cur.operations.length })
+        const data = hydrate(structuredClone(payload.data))
+        for (const k of Object.keys(cur.settings || {})) if (!SYNC_SETTINGS.includes(k)) data.settings[k] = cur.settings[k]
+        data.drafts = cur.drafts
+        ;(data.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
+        if (same && env.keys?.u) keysRef.current = env.keys
+        data.audit.unshift({ ts: new Date().toISOString(), user: data.settings.userName || 'user', role: data.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary: `${via}: adopted master data from “${env.fromName}” (${data.operations.length} operations); previous data kept as a snapshot` })
+        loaded(data); await persist(data)
+        return { adopted: true, changed: true, added: {}, updated: {}, deleted: {}, renumbered: 0, deduped: 0, from: env.fromName }
+      }
+      if (le && ie < le) return { skipped: 'older-epoch', changed: false, added: {}, updated: {}, deleted: {}, renumbered: 0, deduped: 0, from: env.fromName }
+      const d = structuredClone(cur)
       const rep = mergeSync(d, payload.data, devRef.current.id)
+      // mass-deletion guard: never apply a large deletion silently
+      const delOps = rep.deleted.operations || 0
+      if (!opts.force && delOps >= 5 && delOps >= 0.1 * cur.operations.length) {
+        const e = new Error(`ข้อมูลจาก “${env.fromName}” จะลบ ${delOps} จาก ${cur.operations.length} เคส — ระบบหยุดไว้ให้ยืนยันก่อน`)
+        e.code = 'MASS_DELETE'; e.count = delOps; e.total = cur.operations.length; e.from = env.fromName; throw e
+      }
       const prevSeen = d.sync.devices?.[env.from]
       ;(d.sync.devices ||= {})[env.from] = { name: env.fromName, lastSeen: env.created }
       let passChanged = false
@@ -363,10 +428,51 @@ export function useDBProvider() {
       const changed = tot(rep.added) + tot(rep.updated) + tot(rep.deleted) + rep.renumbered + rep.deduped > 0 || passChanged
       if (!changed && opts.quiet) { if (!prevSeen || prevSeen.lastSeen !== env.created) { loaded(d); await persist(d) } return { ...rep, changed, passChanged, from: env.fromName } }
       const f = o => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') || '0'
-      if (changed || !opts.quiet) d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary: `${opts.via || 'Sync file'} from “${env.fromName}” (${env.created.slice(0, 16)}): added ${f(rep.added)}; updated ${f(rep.updated)}; deleted ${f(rep.deleted)}; renumbered ${rep.renumbered}; merged duplicates ${rep.deduped}${passChanged ? '; passphrase/recovery key updated from that device' : ''}` })
+      const summary = `${via} from “${env.fromName}” (${env.created.slice(0, 16)}): added ${f(rep.added)}; updated ${f(rep.updated)}; deleted ${f(rep.deleted)}; renumbered ${rep.renumbered}; merged duplicates ${rep.deduped}${passChanged ? '; passphrase/recovery key updated from that device' : ''}`
+      if (tot(rep.added) + tot(rep.deleted) + tot(rep.updated) > 0) await this.saveSnapshot(cur, `ก่อน sync จาก “${env.fromName}”`, { from: env.fromName, deleted: delOps, added: rep.added.operations || 0, updated: rep.updated.operations || 0 })
+      if (changed || !opts.quiet) d.audit.unshift({ ts: new Date().toISOString(), user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'IMPORT', entity: 'sync', entityId: env.from, summary })
       loaded(d); await persist(d)
       const nd = { ...devRef.current, lastIn: new Date().toISOString() }; devRef.current = nd; setDevice(nd); await idbPut('device', nd)
       return { ...rep, changed, passChanged, from: env.fromName }
+    },
+    // ── safety net: encrypted snapshots of this device's data taken before each sync that changes it ──
+    async saveSnapshot(data, label, meta = {}) {
+      try {
+        const env = await seal2(dekRef.current, keysRef.current, data)
+        const list = (await idbGet('presync')) || []
+        list.unshift({ id: Math.random().toString(36).slice(2, 10), at: new Date().toISOString(), label, n: data.operations.length, ...meta, env })
+        const keep = [...list.slice(0, 5), ...list.slice(5).filter(x => x.deleted > 0).slice(0, 3)] // last 5 + 3 older ones that deleted cases
+        await idbPut('presync', keep)
+      } catch (e) { console.warn('snapshot failed', e) }
+    },
+    async listSnapshots() { return ((await idbGet('presync')) || []).map(({ env, ...m }) => m) },
+    async undoToSnapshot(id) {
+      const list = (await idbGet('presync')) || [], x = list.find(s => s.id === id)
+      if (!x) throw new Error('ไม่พบ snapshot นี้')
+      const data = await open2(dekRef.current, x.env)
+      await this.saveSnapshot(dbRef.current, 'ก่อนย้อนกลับ snapshot', { deleted: 0 })
+      await this.restoreLocal(data, `undo sync → snapshot ${x.at.slice(0, 16)} (${x.label})`, { keepSeen: true })
+    },
+    // restore = this device only: no new tombstones, restored rows keep their own times, so newer data from other devices merges back
+    async restoreLocal(raw, note = 'restore from backup', opts = {}) {
+      await flush()
+      const cur = dbRef.current
+      const data = hydrate(structuredClone(raw))
+      data.sync.epoch = cur.sync?.epoch // a restore never changes which device is master
+      for (const k of Object.keys(cur.settings || {})) if (!SYNC_SETTINGS.includes(k)) data.settings[k] = cur.settings[k]
+      data.audit = data.audit || []
+      data.audit.unshift({ ts: new Date().toISOString(), user: data.settings.userName || 'user', role: data.settings.currentRole, action: 'IMPORT', entity: 'database', entityId: '-', summary: `${note} — this device only (${data.operations.length} operations)` })
+      loaded(data); await persist(data)
+      if (!opts.keepSeen && devRef.current.gdrive) { const nd = { ...devRef.current, gdrive: { ...devRef.current.gdrive, seen: {} } }; devRef.current = nd; setDevice(nd); await idbPut('device', nd) }
+    },
+    // make every other device take this device's data on their next sync
+    async makeMaster() {
+      await flush()
+      await this.saveSnapshot(dbRef.current, 'ตอนตั้งเป็นเครื่องหลัก', { deleted: 0 })
+      const d = structuredClone(dbRef.current), now = new Date().toISOString()
+      d.sync.epoch = { id: Math.random().toString(36).slice(2, 10), at: now, dev: devRef.current.id, name: devRef.current.name }
+      d.audit.unshift({ ts: now, user: d.settings.userName || 'user', role: d.settings.currentRole, action: 'UPDATE', entity: 'sync', entityId: devRef.current.id, summary: `This device (${devRef.current.name}) set as master — other devices will replace their data with this device's on next sync` })
+      loaded(d); await persist(d)
     },
     // new device: adopt the other device's data key + data
     async join(env, pass) {

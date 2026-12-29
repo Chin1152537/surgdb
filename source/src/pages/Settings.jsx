@@ -1,3 +1,4 @@
+import * as Drive from '../lib/driveEngine'
 import { useRef, useState } from 'react'
 import { Upload, Download, Database, Users, ListChecks, History, AlertTriangle, Plus, Trash2, Loader2, CheckCircle2, ShieldCheck, Lock, KeyRound, PlayCircle } from 'lucide-react'
 import { isSealed, passStrength } from '../lib/crypto'
@@ -62,7 +63,7 @@ function BackupCard() {
     }
     actions.markBackup()
   }
-  const doRestore = d => { if (!d.operations || !d.patients) throw new Error('ไม่ใช่ไฟล์ backup ของระบบนี้'); if (confirm(`Restore? (${d.operations.length} operations) — ข้อมูลปัจจุบันจะถูกแทนที่`)) actions.replaceAll(d, 'restore from backup') }
+  const doRestore = d => { if (!d.operations || !d.patients) throw new Error('ไม่ใช่ไฟล์ backup ของระบบนี้'); if (confirm(`Restore ${d.operations.length} operations บนเครื่องนี้?\n\nข้อมูลในเครื่องนี้จะถูกแทนที่ด้วยไฟล์ backup แล้วรวมเคสที่ใหม่กว่าจากเครื่องอื่นกลับมาเมื่อ sync — ไม่ลบข้อมูลในเครื่องอื่น\n(ถ้าต้องการให้ทุกเครื่องตามเครื่องนี้ ให้กด “ใช้ข้อมูลเครื่องนี้เป็นหลัก” ในหน้า Sync หลัง restore)`)) security.restoreLocal(d, 'restore from backup').then(() => Drive.syncNow()).catch(x => alert(x.message)) }
   const restore = async e => {
     const f = e.target.files[0]; if (!f) return
     try { const d = JSON.parse(await f.text()); if (isSealed(d)) { setRestoreEnv(d); setRp(''); setRerr('') } else doRestore(d) } catch (x) { alert(x.message) } finally { e.target.value = '' }

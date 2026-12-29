@@ -5,7 +5,7 @@ import { localChange } from './store'
 
 const PUSH_DELAY = 8000, POLL_MS = 60000
 let sec = null, timer = null, poll = null, running = false, busy = false, pushQueued = false
-let state = { status: 'off', lastPush: null, lastPull: null, error: '', email: '', files: [], foreign: [] }
+let state = { status: 'off', lastPush: null, lastPull: null, error: '', email: '', files: [], foreign: [], hold: null }
 const subs = new Set()
 const set = patch => { state = { ...state, ...patch }; subs.forEach(f => f(state)) }
 export const subscribe = f => { subs.add(f); f(state); return () => subs.delete(f) }
@@ -49,7 +49,7 @@ export async function push() {
     try { r = await GD.upload(env, cfg().fileId) } catch (e) { if (cfg().fileId && /404/.test(e.message)) r = await GD.upload(env, null); else throw e }
     const now = new Date().toISOString()
     await sec.patchDevice({ gdrive: { ...cfg(), fileId: r.id, lastPush: now } })
-    set({ status: 'idle', lastPush: now })
+    set({ status: state.hold ? 'hold' : 'idle', lastPush: now })
   } catch (e) { if (!authFail(e)) set({ status: 'error', error: String(e.message || e) }) }
   finally { busy = false; if (pushQueued) { pushQueued = false; pushSoon() } }
 }
@@ -63,20 +63,25 @@ export async function pull() {
   try {
     const me = dev().id, files = await GD.listDeviceFiles()
     const seen = { ...(cfg().seen || {}) }, foreign = []
+    let hold = null
     for (const f of files) {
-      const d = f.appProperties?.device || f.name.replace(/^surgdb-|\.json$/g, '')
+      const d = f.appProperties?.device || f.name.replace(GD.FILE_PREFIX, '').replace(/\.json$/, '')
       if (d === me) { if (!cfg().fileId) await sec.patchDevice({ gdrive: { ...cfg(), fileId: f.id } }); continue }
       if (seen[f.id] === f.modifiedTime) continue
       const env = await GD.download(f.id)
       try {
         const r = await sec.importSync(env, null, { quiet: true, via: 'Google Drive' })
-        if (r.renumbered || r.deduped || r.passChanged) needPush = true
+        if (r.renumbered || r.deduped || r.passChanged || r.adopted) needPush = true
         seen[f.id] = f.modifiedTime
-      } catch (e) { if (e.code === 'NEED_PASS') foreign.push({ id: f.id, name: env.fromName }); else throw e }
+      } catch (e) {
+        if (e.code === 'NEED_PASS') foreign.push({ id: f.id, name: env.fromName })
+        else if (e.code === 'MASS_DELETE') hold = { fileId: f.id, modified: f.modifiedTime, name: env.fromName, count: e.count, total: e.total }
+        else throw e
+      }
     }
     const now = new Date().toISOString()
     await sec.patchDevice({ gdrive: { ...cfg(), seen, lastPull: now } })
-    set({ status: 'idle', lastPull: now, files: files.map(f => ({ id: f.id, device: f.appProperties?.device, name: f.appProperties?.deviceName || f.name, modified: f.modifiedTime, size: +f.size || 0, me: (f.appProperties?.device) === me })), foreign })
+    set({ status: hold ? 'hold' : 'idle', hold, lastPull: now, files: files.map(f => ({ id: f.id, device: f.appProperties?.device, name: f.appProperties?.deviceName || f.name, modified: f.modifiedTime, size: +f.size || 0, me: (f.appProperties?.device) === me })), foreign })
   } catch (e) { if (!authFail(e)) set({ status: 'error', error: String(e.message || e) }) }
   finally { busy = false; if (needPush) pushSoon() }
 }
@@ -100,4 +105,18 @@ export async function reconnect(security) {
   sec = security
   await GD.signIn(clientId(), { hint: cfg().email, intent: 'resume' })
   set({ status: 'idle' }); if (!running) start(security); else syncNow()
+}
+
+// a sync that would delete many cases is held until the user decides
+export async function acceptHold() {
+  const h = state.hold; if (!h) return
+  const env = await GD.download(h.fileId)
+  await sec.importSync(env, null, { quiet: true, force: true, via: 'Google Drive (confirmed deletion)' })
+  await sec.patchDevice({ gdrive: { ...cfg(), seen: { ...(cfg().seen || {}), [h.fileId]: h.modified } } })
+  set({ hold: null, status: 'idle' }); syncNow()
+}
+export async function skipHold() {
+  const h = state.hold; if (!h) return
+  await sec.patchDevice({ gdrive: { ...cfg(), seen: { ...(cfg().seen || {}), [h.fileId]: h.modified } } })
+  set({ hold: null, status: 'idle' })
 }

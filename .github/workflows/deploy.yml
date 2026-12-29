@@ -19,7 +19,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: source
@@ -33,12 +33,13 @@ jobs:
       - run: npm ci
       - name: Build (single-file + web)
         run: npm run build
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Smoke tests (every page, save case, export, lock/unlock)
+      - name: Install Chromium + WebKit (Safari engine)
+        run: npx playwright install --with-deps chromium webkit
+      - name: Tests — Chrome (desktop, iPhone) + WebKit (desktop Safari, iPhone Safari)
         run: npx playwright test
         env:
           CI: true
+          WEBKIT: '1'
       - name: Upload test report (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
